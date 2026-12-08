@@ -45,13 +45,13 @@
 
 ## 📸 Capturas
 
-| Ventana principal | Color de pestaña |
+| Ventana principal | Splits tipo tmux |
 | --- | --- |
-| ![Ventana principal](screenshots/main-window.png) | ![Color de pestaña](screenshots/tab-color.png) |
+| ![Ventana principal](screenshots/main-window.png) | ![Splits](screenshots/splits.png) |
 
-| Selector de temas |
-| --- |
-| ![Selector de temas](screenshots/theme-picker.png) |
+| Color de pestaña | Selector de temas |
+| --- | --- |
+| ![Color de pestaña](screenshots/tab-color.png) | ![Selector de temas](screenshots/theme-picker.png) |
 
 *Barra de pestañas de altura completa, colores opcionales por pestaña y controles de ventana integrados.*
 
