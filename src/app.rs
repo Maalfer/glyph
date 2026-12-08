@@ -604,7 +604,7 @@ impl GlyphApp {
     }
 
     fn render_tab_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("tab_bar")
+        let bar_resp = egui::TopBottomPanel::top("tab_bar")
             .exact_height(52.0)
             .frame(
                 egui::Frame::NONE
@@ -793,6 +793,27 @@ impl GlyphApp {
                         });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Window controls (integrated)
+                        let btn_size = egui::vec2(34.0, 26.0);
+                        let close_resp = window_control_button(ui, btn_size, WindowControl::Close);
+                        let max_resp = window_control_button(ui, btn_size, WindowControl::Maximize);
+                        let min_resp = window_control_button(ui, btn_size, WindowControl::Minimize);
+
+                        if close_resp.clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if max_resp.clicked() {
+                            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if min_resp.clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+
+                        ui.add_space(8.0);
+                        ui.add(egui::Separator::default().vertical());
+                        ui.add_space(8.0);
+
                         let (gear_rect, gear_resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
                         let hovered = gear_resp.hovered();
                         if hovered {
@@ -828,7 +849,15 @@ impl GlyphApp {
                     }
                     let _ = rename_idx;
                 });
-            });
+            }).response;
+
+        // Allow dragging/maximize by interacting with top bar empty space
+        if bar_resp.double_clicked() {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if bar_resp.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
     }
 
     fn render_terminal(&mut self, ctx: &egui::Context) {
@@ -1608,6 +1637,61 @@ fn parse_hex_color(s: &str) -> Option<Color32> {
     let g = u8::from_str_radix(&t[2..4], 16).ok()?;
     let b = u8::from_str_radix(&t[4..6], 16).ok()?;
     Some(Color32::from_rgb(r, g, b))
+}
+
+#[derive(Clone, Copy)]
+enum WindowControl {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn window_control_button(ui: &mut egui::Ui, size: egui::Vec2, kind: WindowControl) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hovered = resp.hovered();
+    let visuals = ui.visuals();
+    let bg = match (kind, hovered) {
+        (WindowControl::Close, true) => Color32::from_rgb(0xE8, 0x4B, 0x4B),
+        (_, true) => Color32::from_white_alpha(20),
+        _ => Color32::TRANSPARENT,
+    };
+    let fg = match (kind, hovered) {
+        (WindowControl::Close, true) => Color32::WHITE,
+        _ => visuals.widgets.noninteractive.fg_stroke.color,
+    };
+
+    ui.painter().rect_filled(rect, 8.0, bg);
+
+    let c = rect.center();
+    let stroke = Stroke::new(1.2, fg);
+    match kind {
+        WindowControl::Minimize => {
+            ui.painter().line_segment(
+                [egui::pos2(c.x - 5.0, c.y + 0.5), egui::pos2(c.x + 5.0, c.y + 0.5)],
+                stroke,
+            );
+        }
+        WindowControl::Maximize => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+            ui.painter().rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+        WindowControl::Close => {
+            ui.painter().line_segment(
+                [egui::pos2(c.x - 4.5, c.y - 4.5), egui::pos2(c.x + 4.5, c.y + 4.5)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x + 4.5, c.y - 4.5), egui::pos2(c.x - 4.5, c.y + 4.5)],
+                stroke,
+            );
+        }
+    }
+
+    resp.on_hover_text(match kind {
+        WindowControl::Minimize => "Minimizar",
+        WindowControl::Maximize => "Maximizar / Restaurar",
+        WindowControl::Close => "Cerrar",
+    })
 }
 
 fn short_cwd_name(path: &str) -> String {
