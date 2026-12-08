@@ -72,13 +72,12 @@ glyph-terminal --version
 
 Alternativa: instalar la app en `/Applications` (DMG universal con icono, vía cask):
 
-> **Nota:** la build todavía no está firmada con Developer ID de Apple, así que instala la cask
-> con `--no-quarantine` para que Gatekeeper no bloquee el primer arranque (la app está firmada
-> ad-hoc y funciona correctamente; la fórmula CLI no necesita este flag).
-
 ```bash
-brew install --cask --no-quarantine Maalfer/glyph/glyph-terminal
+brew install --cask Maalfer/glyph/glyph-terminal
 ```
+
+La app está firmada ad-hoc (sin Developer ID de Apple todavía); la cask elimina la cuarentena
+de Gatekeeper tras la instalación para que el primer arranque funcione directamente.
 
 ### Windows (.exe)
 

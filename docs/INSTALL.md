@@ -50,11 +50,11 @@ brew install Maalfer/glyph/glyph-terminal
 
 ### Opción C: app en /Applications (cask, DMG universal arm64 + x86_64)
 
-> Importante: la build no está firmada con Developer ID, por lo que hay que usar
-> `--no-quarantine` para que Gatekeeper no bloquee el primer arranque.
+> La build está firmada ad-hoc (sin Developer ID); la cask elimina la cuarentena de
+> Gatekeeper tras instalar para que el primer arranque funcione sin pasos extra.
 ```bash
 brew tap Maalfer/glyph https://github.com/Maalfer/glyph
-brew install --cask --no-quarantine Maalfer/glyph/glyph-terminal
+brew install --cask Maalfer/glyph/glyph-terminal
 ```
 
 > Nota: Homebrew por convención espera taps tipo `homebrew-<name>`. Si se desea el flujo estándar `brew tap Maalfer/glyph`, crear también el repo `Maalfer/homebrew-glyph` y copiar `Formula/` y `Casks/`.
