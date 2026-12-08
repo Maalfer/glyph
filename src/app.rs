@@ -2,8 +2,8 @@ use crate::icons::{self, Icon};
 use crate::pty::PtyHandle;
 use crate::terminal::{Terminal, Theme};
 use eframe::egui::{
-    self, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText,
-    Stroke, TextEdit,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke,
+    TextEdit,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ impl Tab {
     fn display_title(&self) -> String {
         self.custom_title
             .clone()
-            .unwrap_or_else(|| self.term.title.clone())
+            .unwrap_or_else(|| self.title.clone())
     }
 
     fn push_input(&mut self, text: &str) {
@@ -158,7 +158,9 @@ impl GlyphApp {
         let mut first = Tab::new(pty, cols, rows, &theme, 0);
         if let Some(cwd) = first.pty.cwd() {
             let n = short_cwd_name(&cwd);
-            if !n.is_empty() { first.title = n; }
+            if !n.is_empty() {
+                first.title = n;
+            }
         }
         init_commands(collect_commands());
         Self {
@@ -220,7 +222,11 @@ impl GlyphApp {
                 .map(short_cwd_name)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
-                    if fallback.trim().is_empty() { "Shell".to_string() } else { fallback }
+                    if fallback.trim().is_empty() {
+                        "Shell".to_string()
+                    } else {
+                        fallback
+                    }
                 });
             tab.title = default_name;
         }
@@ -246,52 +252,125 @@ impl GlyphApp {
         self.set_status(format!("Tema aplicado: {}", theme.name));
     }
 
-    fn drain_active_pty(&mut self) -> bool {
-        let mut got = false;
-        let mut alive = true;
-        loop {
-            match self.active_tab_mut().pty.rx.try_recv() {
-                Ok(chunk) => {
-                    self.active_tab_mut().term.advance_bytes(&chunk);
-                    got = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    alive = false;
-                    break;
+    fn drain_ptys(&mut self) -> bool {
+        let mut dead = Vec::new();
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            let mut disconnected = false;
+            loop {
+                match tab.pty.rx.try_recv() {
+                    Ok(chunk) => {
+                        tab.term.advance_bytes(&chunk);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
-        }
-        if got {
-            let responses = std::mem::take(&mut self.active_tab_mut().term.responses);
+            let responses = std::mem::take(&mut tab.term.responses);
             for r in responses {
-                let _ = self.active_tab_mut().pty.write(&r);
+                let _ = tab.pty.write(&r);
             }
-            self.refresh_tab_titles();
-            self.active_tab_mut().update_suggestion();
-        } else {
-            // Still refresh cwd periodically even when no output
-            self.refresh_tab_titles();
+            if disconnected {
+                dead.push(idx);
+            }
         }
-        alive
+        if !dead.is_empty() {
+            let active_dead = dead.contains(&self.active);
+            let dead_before_active = dead.iter().filter(|&&i| i < self.active).count();
+            let keep: Vec<bool> = (0..self.tabs.len()).map(|i| !dead.contains(&i)).collect();
+            let tabs = std::mem::take(&mut self.tabs);
+            self.tabs = tabs
+                .into_iter()
+                .zip(keep)
+                .filter_map(|(t, k)| k.then_some(t))
+                .collect();
+            if self.tabs.is_empty() {
+                return false;
+            }
+            if active_dead {
+                self.active = self.active.min(self.tabs.len() - 1);
+            } else {
+                self.active -= dead_before_active;
+            }
+            self.set_status("Una pestaña terminó su proceso".to_string());
+        }
+        self.refresh_tab_titles();
+        self.active_tab_mut().update_suggestion();
+        true
+    }
+
+    fn handle_escapes(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return;
+        }
+        if self.rename_open {
+            self.rename_open = false;
+        } else if self.color_open {
+            self.color_open = false;
+        } else if self.show_settings {
+            self.show_settings = false;
+        }
+    }
+
+    fn update_viewport_title(&mut self, ctx: &egui::Context) {
+        let title = format!("{} — Glyph", self.active_tab().display_title());
+        if title != self.last_viewport_title {
+            self.last_viewport_title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        let Some((msg, at)) = self.status_message.clone() else {
+            return;
+        };
+        let elapsed = at.elapsed().as_secs_f32();
+        if elapsed > 2.5 {
+            self.status_message = None;
+            return;
+        }
+        let alpha = if elapsed > 2.0 {
+            ((2.5 - elapsed) / 0.5 * 255.0) as u8
+        } else {
+            255
+        };
+        let bg = Color32::from_rgba_unmultiplied(0x14, 0x16, 0x1e, 225);
+        egui::Area::new(egui::Id::new("glyph_status_toast"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(&ctx.style())
+                    .fill(Color32::from_rgba_unmultiplied(
+                        bg.r(),
+                        bg.g(),
+                        bg.b(),
+                        alpha,
+                    ))
+                    .inner_margin(egui::Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(msg).color(TEXT).size(12.0));
+                    });
+            });
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         let input = ctx.input(|i| i.clone());
+        if self.show_settings || self.rename_open || self.color_open {
+            return;
+        }
         let ctrl = input.modifiers.ctrl;
         let alt = input.modifiers.alt;
         let shift = input.modifiers.shift;
 
-        if ctrl && !shift && input.key_pressed(Key::T) {
+        if ctrl && shift && input.key_pressed(Key::T) {
             self.new_tab();
         }
         if ctrl && shift && input.key_pressed(Key::W) {
             self.close_tab();
         }
-        if ctrl && !shift && input.key_pressed(Key::W) {
-            self.close_tab();
-        }
-        if ctrl && !shift && input.key_pressed(Key::Tab) {
+        if ctrl && input.key_pressed(Key::Tab) {
             if self.tabs.len() > 1 {
                 self.active =
                     (self.active + if shift { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
@@ -323,6 +402,34 @@ impl GlyphApp {
         if ctrl && input.key_pressed(Key::Comma) {
             self.show_settings = !self.show_settings;
         }
+    }
+
+    /// Shortcuts owned by the app chrome — never forwarded to the PTY.
+    fn is_app_shortcut(key: Key, m: egui::Modifiers) -> bool {
+        if key == Key::F2 {
+            return true;
+        }
+        if m.ctrl && m.shift {
+            return matches!(key, Key::T | Key::W | Key::R | Key::Tab);
+        }
+        if m.ctrl && !m.alt && !m.shift {
+            return matches!(key, Key::Tab | Key::Comma);
+        }
+        if m.alt && !m.ctrl {
+            return matches!(
+                key,
+                Key::Num1
+                    | Key::Num2
+                    | Key::Num3
+                    | Key::Num4
+                    | Key::Num5
+                    | Key::Num6
+                    | Key::Num7
+                    | Key::Num8
+                    | Key::Num9
+            );
+        }
+        false
     }
 
     fn send_text(&mut self, text: &str) {
@@ -370,6 +477,9 @@ impl GlyphApp {
                     ..
                 } => {
                     if modifiers.ctrl && modifiers.shift && (key == Key::C || key == Key::V) {
+                        continue;
+                    }
+                    if Self::is_app_shortcut(key, modifiers) {
                         continue;
                     }
                     if key == Key::Tab && !modifiers.ctrl && !modifiers.alt {
@@ -534,7 +644,7 @@ impl GlyphApp {
 
                                 let dot_size = 9.0;
                                 let icon_slot = 20.0;
-                                let icon_area = icon_slot * 3.0 + 6.0;
+                                let icon_area = icon_slot + 6.0; // only close button
                                 let pad_x = 14.0;
                                 let width =
                                     pad_x + dot_size + 9.0 + galley.size().x + icon_area + 8.0;
@@ -596,56 +706,75 @@ impl GlyphApp {
                                 );
                                 ui.painter().galley(text_pos, galley, text_color);
 
-                                // action icons inside the tab (right side)
+                                // action icon inside the tab (right side): only close
                                 let icons_color = if active { TEXT } else { MUTED };
-                                let icons_origin = rect.right() - icon_area - 4.0;
+                                let icons_origin = rect.right() - icon_slot - 4.0;
                                 let mut icon_clicked = false;
-                                let actions: [(Icon, &str, usize); 3] = [
-                                    (Icon::Palette, "Color de esta pestaña", 0),
-                                    (Icon::Pencil, "Renombrar pestaña", 1),
-                                    (Icon::Close, "Cerrar pestaña", 2),
-                                ];
-                                for (icon, tip, slot) in actions {
-                                    let slot_rect = egui::Rect::from_min_size(
-                                        egui::pos2(
-                                            icons_origin + slot as f32 * icon_slot,
-                                            rect.top(),
-                                        ),
-                                        egui::vec2(icon_slot, height),
-                                    );
-                                    let icon_id = ui.id().with(("tab_action", i, slot));
-                                    let icon_resp = ui
-                                        .interact(slot_rect, icon_id, egui::Sense::click())
-                                        .on_hover_text(tip);
-                                    if show_icons {
-                                        if icon_resp.hovered() {
-                                            ui.painter().rect_filled(
-                                                slot_rect,
-                                                6.0,
-                                                Color32::from_white_alpha(18),
-                                            );
-                                        }
-                                        let icon_rect = egui::Rect::from_center_size(
-                                            slot_rect.center(),
-                                            egui::vec2(14.0, 14.0),
+                                let slot_rect = egui::Rect::from_min_size(
+                                    egui::pos2(icons_origin, rect.top()),
+                                    egui::vec2(icon_slot, height),
+                                );
+                                let icon_id = ui.id().with(("tab_action", i, "close"));
+                                let icon_resp = ui
+                                    .interact(slot_rect, icon_id, egui::Sense::click())
+                                    .on_hover_text("Cerrar pestaña");
+                                if show_icons {
+                                    if icon_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            slot_rect,
+                                            6.0,
+                                            Color32::from_white_alpha(18),
                                         );
-                                        icons::paint(&ui.painter(), icon, icon_rect, icons_color);
                                     }
-                                    if icon_resp.clicked() {
-                                        icon_clicked = true;
-                                        match slot {
-                                            0 => color_idx = Some(i),
-                                            1 => rename_idx = Some(i),
-                                            _ => close_idx = Some(i),
-                                        }
+                                    let icon_rect = egui::Rect::from_center_size(
+                                        slot_rect.center(),
+                                        egui::vec2(14.0, 14.0),
+                                    );
+                                    icons::paint(
+                                        &ui.painter(),
+                                        Icon::Close,
+                                        icon_rect,
+                                        icons_color,
+                                    );
+                                }
+                                if icon_resp.clicked() {
+                                    icon_clicked = true;
+                                    close_idx = Some(i);
+                                }
+
+                                // Right-click context menu on tab
+                                let mut menu_rename = false;
+                                let mut menu_color = false;
+                                let mut menu_close = false;
+                                tab_resp.context_menu(|ui| {
+                                    ui.set_min_width(170.0);
+                                    if ui.button("Renombrar pestaña").clicked() {
+                                        menu_rename = true;
+                                        ui.close_menu();
                                     }
+                                    if ui.button("Cambiar color").clicked() {
+                                        menu_color = true;
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Cerrar pestaña").clicked() {
+                                        menu_close = true;
+                                        ui.close_menu();
+                                    }
+                                });
+                                if menu_rename {
+                                    rename_idx = Some(i);
+                                }
+                                if menu_color {
+                                    color_idx = Some(i);
+                                }
+                                if menu_close {
+                                    close_idx = Some(i);
                                 }
 
                                 if !icon_clicked {
                                     if tab_resp.double_clicked() {
                                         rename_idx = Some(i);
-                                    } else if tab_resp.secondary_clicked() {
-                                        color_idx = Some(i);
                                     } else if tab_resp.clicked() {
                                         switch_to = Some(i);
                                     }
@@ -822,7 +951,9 @@ impl GlyphApp {
                         self.send_text(&text);
                         self.set_status("Texto pegado".to_string());
                     } else {
-                        self.set_status("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
+                        self.set_status(
+                            "No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string(),
+                        );
                     }
                 }
                 if ctx_select_all {
@@ -830,7 +961,10 @@ impl GlyphApp {
                     let last_row = tab.term.rows.saturating_sub(1);
                     let last_col = tab.term.cols.saturating_sub(1);
                     tab.sel_start = Some(CellPos { row: 0, col: 0 });
-                    tab.sel_end = Some(CellPos { row: last_row, col: last_col });
+                    tab.sel_end = Some(CellPos {
+                        row: last_row,
+                        col: last_col,
+                    });
                 }
                 if ctx_clear {
                     let tab = self.active_tab_mut();
@@ -889,13 +1023,14 @@ impl GlyphApp {
                             if start_col <= end_col {
                                 let x0 = origin.x + start_col as f32 * self.cell_w;
                                 let x1 = origin.x + (end_col + 1) as f32 * self.cell_w;
+                                let sel = to_color32(self.theme.selection);
                                 painter.rect_filled(
                                     egui::Rect::from_min_max(
                                         egui::pos2(x0, y),
                                         egui::pos2(x1, y + self.cell_h),
                                     ),
                                     0.0,
-                                    Color32::from_rgba_unmultiplied(120, 140, 200, 70),
+                                    Color32::from_rgba_unmultiplied(sel.r(), sel.g(), sel.b(), 110),
                                 );
                             }
                         }
@@ -986,84 +1121,129 @@ impl GlyphApp {
         self.render_tab_modals(ctx);
     }
 
+    fn modal_close_button(ui: &mut egui::Ui, color: Color32) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 5.0, Color32::from_white_alpha(18));
+        }
+        icons::paint(&ui.painter(), Icon::Close, rect.shrink(5.0), color);
+        resp.on_hover_text("Cerrar (Esc)").clicked()
+    }
+
     fn render_tab_modals(&mut self, ctx: &egui::Context) {
+        let frame = egui::Frame::popup(&ctx.style())
+            .fill(to_color32(self.theme.bg))
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .inner_margin(egui::Margin::same(14));
+
         if self.rename_open {
-            let mut open = true;
             let mut text = self.rename_text.clone();
-            let mut apply = false;
-            let mut close = false;
-            egui::Window::new("Renombrar pestaña")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(
-                    egui::Frame::window(&ctx.style())
-                        .fill(to_color32(self.theme.bg))
-                        .stroke(Stroke::new(1.0_f32, BORDER)),
-                )
+            let mut action: Option<bool> = None; // Some(true)=aplicar, Some(false)=cancelar
+            let mut header_close = false;
+            let resp = egui::Modal::new(egui::Id::new("glyph_rename_modal"))
+                .frame(frame)
+                .backdrop_color(Color32::from_black_alpha(140))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Nombre visible para esta pestaña").color(TEXT));
-                    ui.add_space(6.0);
-                    let resp = ui.add(
+                    ui.set_min_width(320.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Renombrar pestaña")
+                                .color(TEXT)
+                                .strong()
+                                .size(14.0),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            header_close = Self::modal_close_button(ui, MUTED);
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Nombre visible para esta pestaña")
+                            .color(MUTED)
+                            .size(12.0),
+                    );
+                    let edit = ui.add(
                         TextEdit::singleline(&mut text)
-                            .desired_width(280.0)
+                            .desired_width(290.0)
                             .hint_text("Ej: frontend, logs, ssh"),
                     );
-                    resp.request_focus();
-                    ui.add_space(8.0);
+                    if !ui.memory(|m| m.has_focus(edit.id)) {
+                        edit.request_focus();
+                    }
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Guardar").clicked() || ui.input(|i| i.key_pressed(Key::Enter))
                         {
-                            apply = true;
+                            action = Some(true);
                         }
                         if ui.button("Usar ruta").clicked() {
+                            action = Some(false);
                             self.tabs[self.active].custom_title = None;
                             self.refresh_tab_titles();
                             self.set_status("Nombre restablecido a la ruta actual".to_string());
-                            close = true;
                         }
                         if ui.button("Cancelar").clicked() {
-                            close = true;
+                            action = Some(false);
                         }
                     });
                 });
-            if apply {
-                let t = text.trim().to_string();
-                if !t.is_empty() {
-                    self.tabs[self.active].custom_title = Some(t);
-                    self.set_status("Pestaña renombrada".to_string());
-                } else {
-                    self.tabs[self.active].custom_title = None;
-                    self.refresh_tab_titles();
-                    self.set_status("Nombre restablecido a la ruta actual".to_string());
-                }
+            if resp.backdrop_response.clicked() {
+                action = Some(false);
             }
-            self.rename_open = open && !apply && !close;
-            self.rename_text = text;
+            if header_close {
+                action = Some(false);
+            }
+            if let Some(apply) = action {
+                if apply {
+                    let t = text.trim().to_string();
+                    if !t.is_empty() {
+                        self.tabs[self.active].custom_title = Some(t);
+                        self.set_status("Pestaña renombrada".to_string());
+                    } else {
+                        self.tabs[self.active].custom_title = None;
+                        self.refresh_tab_titles();
+                        self.set_status("Nombre restablecido a la ruta actual".to_string());
+                    }
+                }
+                self.rename_open = false;
+            } else {
+                self.rename_text = text;
+            }
         }
 
         if self.color_open {
-            let mut open = true;
             let mut custom = self.custom_color.clone();
             let mut picked: Option<Color32> = None;
-            egui::Window::new("Color de pestaña")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .frame(
-                    egui::Frame::window(&ctx.style())
-                        .fill(to_color32(self.theme.bg))
-                        .stroke(Stroke::new(1.0_f32, BORDER)),
-                )
+            let mut action: Option<bool> = None;
+            let mut header_close = false;
+            let resp = egui::Modal::new(egui::Id::new("glyph_color_modal"))
+                .frame(frame)
+                .backdrop_color(Color32::from_black_alpha(140))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("Elige un color para la pestaña activa").color(TEXT));
+                    ui.set_min_width(300.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Color de pestaña")
+                                .color(TEXT)
+                                .strong()
+                                .size(14.0),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            header_close = Self::modal_close_button(ui, MUTED);
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Elige un color para la pestaña activa")
+                            .color(MUTED)
+                            .size(12.0),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for c in TAB_COLORS {
                             let selected = self.tabs[self.active].color == c;
-                            let (rect, resp) = ui
+                            let (rect, swatch) = ui
                                 .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
                             ui.painter().rect_filled(rect, 6.0, c);
                             if selected {
@@ -1074,7 +1254,7 @@ impl GlyphApp {
                                     egui::StrokeKind::Inside,
                                 );
                             }
-                            if resp.clicked() {
+                            if swatch.clicked() {
                                 picked = Some(c);
                             }
                         }
@@ -1095,17 +1275,33 @@ impl GlyphApp {
                             }
                         }
                     });
-                    ui.add_space(8.0);
-                    if ui.button("Restablecer").clicked() {
-                        picked = Some(tab_palette(self.active));
-                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Restablecer").clicked() {
+                            picked = Some(tab_palette(self.active));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cerrar").clicked() {
+                                action = Some(false);
+                            }
+                        });
+                    });
                 });
+            if resp.backdrop_response.clicked() {
+                action = Some(false);
+            }
+            if header_close {
+                action = Some(false);
+            }
             if let Some(c) = picked {
                 self.tabs[self.active].color = c;
                 self.set_status("Color de pestaña actualizado".to_string());
             }
-            self.color_open = open;
-            self.custom_color = custom;
+            if action.is_some() {
+                self.color_open = false;
+            } else {
+                self.custom_color = custom;
+            }
         }
     }
 
@@ -1113,17 +1309,26 @@ impl GlyphApp {
         if !self.show_settings {
             return;
         }
-        let mut open = self.show_settings;
         let accent = ACCENT;
-        egui::Window::new("Ajustes")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(560.0)
-            .frame(egui::Frame::window(&ctx.style()).fill(to_color32(self.theme.bg)).stroke(Stroke::new(1.0_f32, BORDER)))
+        let mut header_close = false;
+        let mut close = false;
+        let frame = egui::Frame::popup(&ctx.style())
+            .fill(to_color32(self.theme.bg))
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .inner_margin(egui::Margin::same(14));
+        let resp = egui::Modal::new(egui::Id::new("glyph_settings_modal"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(140))
             .show(ctx, |ui| {
-                ui.set_min_height(320.0);
+                ui.set_min_width(560.0);
+                ui.set_min_height(360.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Ajustes").color(TEXT).strong().size(15.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        header_close = Self::modal_close_button(ui, MUTED);
+                    });
+                });
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     settings_tab_button(ui, Icon::Palette, "Temas", self.settings_tab == SettingsTab::Temas, &mut self.settings_tab, SettingsTab::Temas);
                     settings_tab_button(ui, Icon::Sliders, "Apariencia", self.settings_tab == SettingsTab::Apariencia, &mut self.settings_tab, SettingsTab::Apariencia);
@@ -1206,8 +1411,8 @@ impl GlyphApp {
                             ui.group(|ui| {
                                 ui.label(RichText::new("Atajos").color(TEXT).strong());
                                 let items = [
-                                    ("Ctrl+T", "Nueva pestaña"),
-                                    ("Ctrl+W", "Cerrar pestaña"),
+                                    ("Ctrl+Shift+T", "Nueva pestaña"),
+                                    ("Ctrl+Shift+W", "Cerrar pestaña"),
                                     ("Ctrl+Tab", "Siguiente pestaña"),
                                     ("Ctrl+Shift+Tab", "Pestaña anterior"),
                                     ("Alt+1..9", "Ir a pestaña"),
@@ -1244,11 +1449,14 @@ impl GlyphApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Glyph Terminal v0.2").color(MUTED).size(11.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cerrar").clicked() { self.show_settings = false; }
+                        if ui.button("Cerrar").clicked() { close = true; }
                     });
                 });
             });
-        self.show_settings = open;
+        if resp.backdrop_response.clicked() {
+            close = true;
+        }
+        self.show_settings = !(header_close || close);
     }
 
     fn measure_cell(&mut self, ui: &egui::Ui) {
@@ -1263,20 +1471,19 @@ impl GlyphApp {
 
 impl eframe::App for GlyphApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let alive = self.drain_active_pty();
-        if !alive {
-            if self.tabs.len() > 1 {
-                self.close_tab();
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+        if !self.drain_ptys() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
+        self.handle_escapes(ctx);
         self.handle_global_shortcuts(ctx);
         self.handle_input(ctx);
+        self.update_viewport_title(ctx);
 
         self.render_tab_bar(ctx);
         self.render_terminal(ctx);
         self.render_modals(ctx);
+        self.render_toast(ctx);
 
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
@@ -1401,7 +1608,9 @@ fn parse_hex_color(s: &str) -> Option<Color32> {
 }
 
 fn short_cwd_name(path: &str) -> String {
-    if path.is_empty() { return "Shell".to_string(); }
+    if path.is_empty() {
+        return "Shell".to_string();
+    }
     let home = std::env::var("HOME").ok();
     if Some(path) == home.as_deref() {
         return "~".to_string();
