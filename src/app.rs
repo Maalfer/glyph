@@ -2546,8 +2546,27 @@ mod tests {
         assert!(is_sensitive_command("export GITHUB_TOKEN=abc123"));
         assert!(is_sensitive_command("curl -H 'Authorization: Bearer abc'"));
         assert!(is_sensitive_command("echo password=hunter2"));
+        assert!(is_sensitive_command("AWS_SECRET_ACCESS_KEY=abc"));
         assert!(!is_sensitive_command("ls -la"));
         assert!(!is_sensitive_command("sudo apt update"));
+        assert!(!is_sensitive_command("git status"));
+    }
+
+    #[test]
+    fn parse_hex_color_valid_and_invalid() {
+        assert_eq!(parse_hex_color("#ff00aa"), Some(Color32::from_rgb(255, 0, 170)));
+        assert_eq!(parse_hex_color("00ff00"), Some(Color32::from_rgb(0, 255, 0)));
+        assert_eq!(parse_hex_color("#gg0000"), None);
+        assert_eq!(parse_hex_color("#123"), None);
+    }
+
+    #[test]
+    fn command_suggestion_only_for_non_empty_prefix() {
+        assert_eq!(suggest_command(""), None);
+        assert_eq!(suggest_command("   "), None);
+        init_commands(vec!["git".to_string(), "grep".to_string()]);
+        assert_eq!(suggest_command("gi"), Some("t".to_string()));
+        assert_eq!(suggest_command("git"), None);
     }
 
     #[test]
