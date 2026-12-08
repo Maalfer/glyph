@@ -1541,8 +1541,12 @@ impl GlyphApp {
             return out;
         };
 
-        let cols = ((rect.width() / cell_w).round() as usize).max(10);
-        let rows = ((rect.height() / cell_h).round() as usize).max(4);
+        // Fit the grid inside the padded area and round down: rounding up (or
+        // ignoring the padding) pushed the last row past the pane edge,
+        // clipping the bottom of the final line against the window border.
+        let cell_pad = 6.0_f32;
+        let cols = (((rect.width() - 2.0 * cell_pad) / cell_w).floor() as usize).max(10);
+        let rows = (((rect.height() - 2.0 * cell_pad) / cell_h).floor() as usize).max(4);
         if pane.last_cols != cols || pane.last_rows != rows {
             pane.last_cols = cols;
             pane.last_rows = rows;
@@ -1550,11 +1554,12 @@ impl GlyphApp {
             let _ = pane.pty.resize(cols as u16, rows as u16);
         }
 
-        let cell_pad = 6.0_f32;
+        // Center the leftover space within the padded area so every edge keeps
+        // at least `cell_pad` of margin.
         let grid_w = cols as f32 * cell_w;
         let grid_h = rows as f32 * cell_h;
-        let slack_x = ((rect.width() - grid_w) * 0.5).max(0.0);
-        let slack_y = ((rect.height() - grid_h) * 0.5).max(0.0);
+        let slack_x = ((rect.width() - grid_w - 2.0 * cell_pad) * 0.5).max(0.0);
+        let slack_y = ((rect.height() - grid_h - 2.0 * cell_pad) * 0.5).max(0.0);
         let origin = rect.min + egui::vec2(slack_x + cell_pad, slack_y + cell_pad);
 
         let pane_resp = ui.interact(
