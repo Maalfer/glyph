@@ -1187,13 +1187,16 @@ impl GlyphApp {
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
         let in_bar = pointer_pos.map(|p| bar_rect.contains(p)).unwrap_or(false);
         let primary_down = ctx.input(|i| i.pointer.primary_down());
-        let is_dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
+        let fresh_press = ctx.input(|i| i.pointer.primary_pressed());
         let double_clicked = ctx.input(|i| {
             i.pointer
                 .button_double_clicked(egui::PointerButton::Primary)
         });
         let wants_pointer = ctx.wants_pointer_input();
-        if !primary_down {
+        // Re-arm on a fresh press or when the button is up. On X11 the WM can
+        // swallow the release while a _NET_WM_MOVERESIZE grab is active, so we
+        // never rely on seeing the release to allow the next drag.
+        if !primary_down || fresh_press {
             self.dragging_window = false;
         }
         if in_bar && !wants_pointer {
@@ -1201,7 +1204,9 @@ impl GlyphApp {
                 self.dragging_window = false;
                 let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if primary_down && is_dragging && !self.dragging_window {
+            } else if fresh_press {
+                // Start the move on the press itself (native feel): works with
+                // a single click-drag on both X11 and Wayland.
                 self.dragging_window = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -2939,26 +2944,158 @@ fn setup_fonts(ctx: &egui::Context) {
         }
     }
 
-    for path in candidates {
-        if let Ok(data) = std::fs::read(&path) {
+    // First found monospace becomes the primary font; the rest join the
+    // fallback chain so missing glyphs can resolve from other mono fonts.
+    let mut inserted_primary = false;
+    let mut mono_slot = 0usize;
+    for path in &candidates {
+        if let Ok(data) = std::fs::read(path) {
+            let name = if !inserted_primary {
+                inserted_primary = true;
+                "mono".to_owned()
+            } else {
+                mono_slot += 1;
+                format!("mono{}", mono_slot)
+            };
             fonts.font_data.insert(
-                "mono".to_owned(),
+                name.clone(),
+                std::sync::Arc::new(FontData::from_owned(data)),
+            );
+            if name == "mono" {
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Monospace)
+                    .unwrap()
+                    .insert(0, name.clone());
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Proportional)
+                    .unwrap()
+                    .insert(0, name);
+            } else {
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Monospace)
+                    .unwrap()
+                    .push(name.clone());
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Proportional)
+                    .unwrap()
+                    .push(name);
+            }
+        }
+    }
+
+    // Symbol fallback fonts so exotic prompt glyphs (kali `㉿`, powerline,
+    // nerd icons, CJK punctuation...) never render as tofu boxes.
+    let symbol_patterns = [
+        "NotoSansSymbols2-Regular",
+        "NotoSansSymbols-Regular",
+        "NotoSansSymbols2",
+        "NotoSansSymbols",
+        "Symbola",
+        "unifont",
+        "seguisym",
+        "Segoe UI Symbol",
+        "Apple Symbols",
+        "Arial Unicode",
+        "DejaVuSans",
+    ];
+    for font_path in find_symbol_fonts() {
+        let lower = font_path.to_lowercase();
+        let Some(pattern) = symbol_patterns
+            .iter()
+            .find(|p| lower.contains(&p.to_lowercase()))
+        else {
+            continue;
+        };
+        if let Ok(data) = std::fs::read(&font_path) {
+            let name = format!("sym_{}", pattern.replace(' ', "_"));
+            if fonts.font_data.contains_key(&name) {
+                continue;
+            }
+            fonts.font_data.insert(
+                name.clone(),
                 std::sync::Arc::new(FontData::from_owned(data)),
             );
             fonts
                 .families
                 .get_mut(&FontFamily::Monospace)
                 .unwrap()
-                .insert(0, "mono".to_owned());
+                .push(name.clone());
             fonts
                 .families
                 .get_mut(&FontFamily::Proportional)
                 .unwrap()
-                .insert(0, "mono".to_owned());
-            break;
+                .push(name);
         }
     }
+
     ctx.set_fonts(fonts);
+}
+
+/// Best-effort recursive search for common symbol fallback fonts (depth-limited).
+fn find_symbol_fonts() -> Vec<String> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        roots.push(std::path::PathBuf::from(&home).join(".fonts"));
+        roots.push(std::path::PathBuf::from(&home).join(".local/share/fonts"));
+    }
+    roots.push(std::path::PathBuf::from("/usr/share/fonts"));
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        roots.push(std::path::PathBuf::from(windir).join("Fonts"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        roots.push(std::path::PathBuf::from("/System/Library/Fonts"));
+        roots.push(std::path::PathBuf::from("/Library/Fonts"));
+    }
+
+    let wanted = [
+        "notosanssymbols2",
+        "notosanssymbols",
+        "symbola",
+        "unifont",
+        "seguisym",
+        "seguiemj",
+        "apple symbols",
+        "arial unicode",
+        "dejavusans.ttf",
+        "dejavusans-bold",
+    ];
+    let mut found: Vec<String> = Vec::new();
+    let mut stack: Vec<std::path::PathBuf> = roots;
+    let mut depth = 0usize;
+    while let Some(dir) = stack.pop() {
+        if depth > 6 {
+            break;
+        }
+        depth += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lname = name.to_lowercase();
+            if !lname.ends_with(".ttf") && !lname.ends_with(".ttc") && !lname.ends_with(".otf") {
+                continue;
+            }
+            if wanted.iter().any(|w| lname.contains(w)) && !found.iter().any(|f| f.ends_with(name)) {
+                found.push(path.to_string_lossy().to_string());
+            }
+        }
+    }
+    found
 }
 
 fn setup_style(ctx: &egui::Context, theme: &Theme) {
