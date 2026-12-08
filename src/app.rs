@@ -399,6 +399,17 @@ impl GlyphApp {
             self.rename_open = true;
             self.rename_text = self.active_tab().display_title();
         }
+        if ctrl && !alt {
+            if input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals) {
+                self.font_size = (self.font_size + 1.0).min(32.0);
+            }
+            if input.key_pressed(Key::Minus) {
+                self.font_size = (self.font_size - 1.0).max(8.0);
+            }
+            if input.key_pressed(Key::Num0) {
+                self.font_size = 14.0;
+            }
+        }
         if ctrl && input.key_pressed(Key::Comma) {
             self.show_settings = !self.show_settings;
         }
@@ -412,8 +423,11 @@ impl GlyphApp {
         if m.ctrl && m.shift {
             return matches!(key, Key::T | Key::W | Key::R | Key::Tab);
         }
-        if m.ctrl && !m.alt && !m.shift {
-            return matches!(key, Key::Tab | Key::Comma);
+        if m.ctrl && !m.alt {
+            return matches!(
+                key,
+                Key::Plus | Key::Minus | Key::Equals | Key::Num0 | Key::Comma | Key::Tab
+            );
         }
         if m.alt && !m.ctrl {
             return matches!(
@@ -852,11 +866,19 @@ impl GlyphApp {
             }).response;
 
         // Allow dragging/maximize by interacting with top bar empty space
-        if bar_resp.double_clicked() {
-            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        } else if bar_resp.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        let bar_rect = bar_resp.rect;
+        let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        let in_bar = pointer_pos.map(|p| bar_rect.contains(p)).unwrap_or(false);
+        let drag_started = ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
+        let double_clicked = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        let wants_pointer = ctx.wants_pointer_input();
+        if in_bar && !wants_pointer {
+            if double_clicked {
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag_started {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
     }
 
@@ -873,8 +895,14 @@ impl GlyphApp {
                 let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
                 let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
 
+                let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
-                if scroll_delta > 0.0 {
+                if ctrl && scroll_delta != 0.0 {
+                    // Ctrl+scroll: zoom de fuente solo en la terminal
+                    let factor = if scroll_delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
+                    self.font_size = (self.font_size * factor).clamp(8.0, 32.0);
+                    ui.ctx().request_repaint();
+                } else if scroll_delta > 0.0 {
                     let lines = ((scroll_delta / self.cell_h).ceil() as usize).max(1);
                     let tab = self.active_tab_mut();
                     tab.term.scroll_view_up(lines * 3);
@@ -1939,6 +1967,7 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn setup_style(ctx: &egui::Context, theme: &Theme) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let mut style = (*ctx.style()).clone();
     let is_light = theme.name == "Claro";
     style.visuals = if is_light {
