@@ -121,7 +121,7 @@ struct Tab {
     pty: PtyHandle,
     title: String,
     custom_title: Option<String>,
-    color: Color32,
+    color: Option<Color32>,
     last_cols: usize,
     last_rows: usize,
     line: String,
@@ -142,7 +142,7 @@ impl Tab {
             pty,
             title: format!("Shell {}", index + 1),
             custom_title: None,
-            color: tab_palette(index),
+            color: None,
             last_cols: cols,
             last_rows: rows,
             line: String::new(),
@@ -845,6 +845,7 @@ impl GlyphApp {
                     let mut close_idx: Option<usize> = None;
                     let mut rename_idx: Option<usize> = None;
                     let mut color_idx: Option<usize> = None;
+                    let mut uncolor_idx: Option<usize> = None;
                     let mut new_tab_clicked = false;
 
                     egui::ScrollArea::horizontal()
@@ -882,23 +883,34 @@ impl GlyphApp {
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
 
-                                // whole tab tinted with its chosen color
-                                let bg = if active {
-                                    blend_color(tab.color, term_bg, 0.62)
-                                } else if hovered {
-                                    blend_color(tab.color, panel, 0.80)
-                                } else {
-                                    blend_color(tab.color, panel, 0.88)
+                                // colorless by default; tint only when a color was chosen
+                                let bg = match tab.color {
+                                    Some(c) if active => blend_color(c, term_bg, 0.62),
+                                    Some(c) if hovered => blend_color(c, panel, 0.80),
+                                    Some(c) => blend_color(c, panel, 0.88),
+                                    None if active => term_bg,
+                                    None if hovered => Color32::from_white_alpha(10),
+                                    None => Color32::TRANSPARENT,
                                 };
                                 ui.painter().rect_filled(rect, 0.0, bg);
 
-                                // full-color accent line on top of active tab
-                                if active {
-                                    let accent_rect = egui::Rect::from_min_max(
-                                        rect.left_top(),
-                                        egui::pos2(rect.right(), rect.top() + 2.5),
+                                // hairline separator between uncolored inactive tabs
+                                if tab.color.is_none() && !active {
+                                    ui.painter().line_segment(
+                                        [rect.right_top(), rect.right_bottom()],
+                                        Stroke::new(1.0, blend_color(border, panel, 0.55)),
                                     );
-                                    ui.painter().rect_filled(accent_rect, 0.0, tab.color);
+                                }
+
+                                // full-color accent line on top of active colored tab
+                                if let Some(c) = tab.color {
+                                    if active {
+                                        let accent_rect = egui::Rect::from_min_max(
+                                            rect.left_top(),
+                                            egui::pos2(rect.right(), rect.top() + 2.5),
+                                        );
+                                        ui.painter().rect_filled(accent_rect, 0.0, c);
+                                    }
                                 }
 
                                 // title
@@ -951,6 +963,7 @@ impl GlyphApp {
                                 // Right-click context menu on tab
                                 let mut menu_rename = false;
                                 let mut menu_color = false;
+                                let mut menu_uncolor = false;
                                 let mut menu_close = false;
                                 tab_resp.context_menu(|ui| {
                                     ui.set_min_width(170.0);
@@ -960,6 +973,10 @@ impl GlyphApp {
                                     }
                                     if ui.button("Cambiar color").clicked() {
                                         menu_color = true;
+                                        ui.close_menu();
+                                    }
+                                    if tab.color.is_some() && ui.button("Quitar color").clicked() {
+                                        menu_uncolor = true;
                                         ui.close_menu();
                                     }
                                     ui.separator();
@@ -973,6 +990,9 @@ impl GlyphApp {
                                 }
                                 if menu_color {
                                     color_idx = Some(i);
+                                }
+                                if menu_uncolor {
+                                    uncolor_idx = Some(i);
                                 }
                                 if menu_close {
                                     close_idx = Some(i);
@@ -1075,11 +1095,17 @@ impl GlyphApp {
                         self.active = i;
                         self.close_tab();
                     }
+                    if let Some(i) = uncolor_idx {
+                        self.tabs[i].color = None;
+                        self.set_status("Color de pestaña quitado".to_string());
+                    }
                     if let Some(i) = color_idx {
                         self.active = i;
                         self.color_open = true;
-                        let c = self.tabs[i].color;
-                        self.custom_color = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+                        self.custom_color = match self.tabs[i].color {
+                            Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+                            None => "#7c6dff".to_string(),
+                        };
                     }
                     if let Some(i) = rename_idx {
                         self.active = i;
@@ -1549,6 +1575,7 @@ impl GlyphApp {
         if self.color_open {
             let mut custom = self.custom_color.clone();
             let mut picked: Option<Color32> = None;
+            let mut remove_color = false;
             let mut action: Option<bool> = None;
             let mut header_close = false;
             let resp = egui::Modal::new(egui::Id::new("glyph_color_modal"))
@@ -1576,7 +1603,7 @@ impl GlyphApp {
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for c in TAB_COLORS {
-                            let selected = self.tabs[self.active].color == c;
+                            let selected = self.tabs[self.active].color == Some(c);
                             let (rect, swatch) = ui
                                 .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
                             ui.painter().rect_filled(rect, 6.0, c);
@@ -1611,8 +1638,8 @@ impl GlyphApp {
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Restablecer").clicked() {
-                            picked = Some(tab_palette(self.active));
+                        if ui.button("Quitar color").clicked() {
+                            remove_color = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Cerrar").clicked() {
@@ -1628,8 +1655,12 @@ impl GlyphApp {
                 action = Some(false);
             }
             if let Some(c) = picked {
-                self.tabs[self.active].color = c;
+                self.tabs[self.active].color = Some(c);
                 self.set_status("Color de pestaña actualizado".to_string());
+            }
+            if remove_color {
+                self.tabs[self.active].color = None;
+                self.set_status("Color de pestaña quitado".to_string());
             }
             if action.is_some() {
                 self.color_open = false;
@@ -1746,7 +1777,10 @@ impl GlyphApp {
                             ui.label(RichText::new("Doble clic en una pestaña para renombrarla. Usa el botón de color para personalizarla.").color(muted));
                             if ui.button("Abrir gestor de color").clicked() {
                                 self.color_open = true;
-                                self.custom_color = format!("#{:02x}{:02x}{:02x}", self.tabs[self.active].color.r(), self.tabs[self.active].color.g(), self.tabs[self.active].color.b());
+                                self.custom_color = match self.tabs[self.active].color {
+                                    Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+                                    None => "#7c6dff".to_string(),
+                                };
                             }
                         });
                         ui.add_space(8.0);
@@ -1890,10 +1924,6 @@ impl eframe::App for GlyphApp {
 
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
-}
-
-fn tab_palette(index: usize) -> Color32 {
-    TAB_COLORS[index % TAB_COLORS.len()]
 }
 
 const TAB_COLORS: [Color32; 8] = [
