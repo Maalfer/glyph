@@ -38,6 +38,8 @@ struct AppConfig {
     window_height: f32,
     window_maximized: bool,
     window_fullscreen: bool,
+    glyph_prompt: bool,
+    prompt_style: String,
 }
 
 impl Default for AppConfig {
@@ -54,6 +56,8 @@ impl Default for AppConfig {
             window_height: 720.0,
             window_maximized: false,
             window_fullscreen: false,
+            glyph_prompt: true,
+            prompt_style: "glyph".to_string(),
         }
     }
 }
@@ -74,7 +78,7 @@ pub fn initial_spawn_params() -> (Option<String>, Option<String>) {
     (shell, cwd)
 }
 
-fn config_path() -> Option<std::path::PathBuf> {
+pub(crate) fn config_path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var("APPDATA").ok()?;
@@ -95,7 +99,7 @@ fn config_path() -> Option<std::path::PathBuf> {
     }
 }
 
-fn load_config() -> AppConfig {
+pub(crate) fn load_config() -> AppConfig {
     let mut cfg = AppConfig::default();
     let Some(path) = config_path() else { return cfg; };
     let Ok(text) = std::fs::read_to_string(path) else { return cfg; };
@@ -124,11 +128,455 @@ fn load_config() -> AppConfig {
             "window_height" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_height = v.clamp(300.0, 20_000.0); },
             "window_maximized" => cfg.window_maximized = v.trim() == "true",
             "window_fullscreen" => cfg.window_fullscreen = v.trim() == "true",
+            "glyph_prompt" => cfg.glyph_prompt = v.trim() == "true",
+            "prompt_style" => cfg.prompt_style = normalize_prompt_style(&v),
             _ => {}
         }
     }
     cfg
 }
+
+pub(crate) fn resolve_theme(name: &str) -> Theme {
+    Theme::presets()
+        .iter()
+        .find(|t| t.name == name)
+        .cloned()
+        .unwrap_or_else(Theme::dracula)
+}
+
+/// Directory holding the generated shell integration files (prompt).
+pub(crate) fn shell_integration_dir() -> std::path::PathBuf {
+    config_path()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("shell")
+}
+
+/// Generate the shell integration files that apply the unified Glyph prompt
+/// (identical on macOS and Linux) using the colors of the active theme.
+/// Returns the directory so the spawned shell can point at it, or None when
+/// the unified prompt is disabled.
+/// Available unified prompt styles (config id; order = settings UI order).
+pub(crate) const PROMPT_STYLES: [&str; 5] = ["glyph", "minimal", "flecha", "pro", "bloque"];
+
+pub(crate) fn prompt_style_label(style: &str) -> &'static str {
+    match style {
+        "minimal" => "Minimal",
+        "flecha" => "Flecha",
+        "pro" => "Pro",
+        "bloque" => "Bloque",
+        _ => "Glyph (cajas)",
+    }
+}
+
+pub(crate) fn normalize_prompt_style(style: &str) -> String {
+    let s = style.trim().to_lowercase();
+    if PROMPT_STYLES.contains(&s.as_str()) {
+        s
+    } else {
+        "glyph".to_string()
+    }
+}
+
+pub(crate) struct PromptColors {
+    pub muted: Color32,
+    pub user: Color32,
+    pub dir: Color32,
+    pub git: Color32,
+    pub branch: Color32,
+    pub ok: Color32,
+    pub err: Color32,
+}
+
+pub(crate) fn prompt_colors(theme: &Theme) -> PromptColors {
+    PromptColors {
+        muted: blend_color(to_color32(theme.fg), to_color32(theme.bg), 0.45),
+        user: to_color32(theme.accent),
+        dir: to_color32(theme.fg),
+        git: blend_color(to_color32(theme.fg), to_color32(theme.bg), 0.65),
+        branch: to_color32(theme.cursor),
+        ok: Color32::from_rgb(0x54, 0xd1, 0x8f),
+        err: Color32::from_rgb(0xe8, 0x4b, 0x4b),
+    }
+}
+
+pub(crate) fn shell_integration() -> Option<(std::path::PathBuf, String)> {
+    let cfg = load_config();
+    let theme = resolve_theme(&cfg.theme_name);
+    let style = normalize_prompt_style(&cfg.prompt_style);
+    Some((
+        ensure_shell_integration(&theme, &style, cfg.glyph_prompt)?,
+        style,
+    ))
+}
+
+pub(crate) fn ensure_shell_integration(
+    theme: &Theme,
+    style: &str,
+    enabled: bool,
+) -> Option<std::path::PathBuf> {
+    if !enabled {
+        return None;
+    }
+    let dir = shell_integration_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+
+    let colors = prompt_colors(theme);
+    let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
+    let style = normalize_prompt_style(style);
+
+    let mut zsh = zsh_integration(&colors, &style);
+    let mut bash = bash_integration(&colors, &style);
+    for (token, color) in [
+        ("@C_MUTED@", colors.muted),
+        ("@C_USER@", colors.user),
+        ("@C_DIR@", colors.dir),
+        ("@C_GIT@", colors.git),
+        ("@C_BRANCH@", colors.branch),
+        ("@C_OK@", colors.ok),
+        ("@C_ERR@", colors.err),
+    ] {
+        let value = rgb(color);
+        zsh = zsh.replace(token, &value);
+        bash = bash.replace(token, &value);
+    }
+
+    std::fs::write(dir.join(".zshrc"), zsh).ok()?;
+    std::fs::write(
+        dir.join(".zprofile"),
+        "[[ -f \"$HOME/.zprofile\" ]] && source \"$HOME/.zprofile\"\n",
+    )
+    .ok()?;
+    std::fs::write(
+        dir.join(".zshenv"),
+        "[[ -f \"$HOME/.zshenv\" ]] && source \"$HOME/.zshenv\"\n",
+    )
+    .ok()?;
+    std::fs::write(
+        dir.join(".zlogin"),
+        "[[ -f \"$HOME/.zlogin\" ]] && source \"$HOME/.zlogin\"\n",
+    )
+    .ok()?;
+    std::fs::write(dir.join("bashrc"), bash).ok()?;
+    Some(dir)
+}
+
+/// Common zsh integration: user config + status hook + shared segments.
+const ZSH_SHARED: &str = r##"# Generated by Glyph Terminal - unified prompt (@STYLE@), identical on every OS.
+# Your own configuration is loaded first; the Glyph prompt is applied after it.
+
+[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+
+# --- Glyph unified prompt --------------------------------------------------
+setopt PROMPT_SUBST
+
+GLYPH_C_MUTED=$'%{\e[@C_MUTED@m%}'
+GLYPH_C_USER=$'%{\e[@C_USER@m%}'
+GLYPH_C_DIR=$'%{\e[@C_DIR@m%}'
+GLYPH_C_GIT=$'%{\e[@C_GIT@m%}'
+GLYPH_C_BRANCH=$'%{\e[@C_BRANCH@m%}'
+GLYPH_C_OK=$'%{\e[@C_OK@m%}'
+GLYPH_C_ERR=$'%{\e[@C_ERR@m%}'
+GLYPH_R=$'%{\e[0m%}'
+
+GLYPH_EXIT=0
+GLYPH_FIRST=1
+glyph_capture_status() {
+  # The very first prompt (right after the startup scripts) is always green;
+  # afterwards reflect the real exit status of the previous command.
+  if (( GLYPH_FIRST )); then
+    GLYPH_FIRST=0
+    GLYPH_EXIT=0
+  else
+    GLYPH_EXIT=$?
+  fi
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd glyph_capture_status
+
+glyph_seg_user() { print -rn -- "${GLYPH_C_USER}%n@%m${GLYPH_R}" }
+glyph_seg_dir() { print -rn -- "${GLYPH_C_DIR}%~${GLYPH_R}" }
+
+glyph_seg_git() {
+  local branch dirty=""
+  branch=$(git symbolic-ref --short HEAD 2>/dev/null) \
+    || branch=$(git describe --tags --exact-match 2>/dev/null) \
+    || return 0
+  git diff --quiet --ignore-submodules --dirty 2>/dev/null || dirty=" *"
+  print -rn -- "${GLYPH_C_MUTED} git:(${GLYPH_C_BRANCH}${branch}${dirty}${GLYPH_C_GIT})${GLYPH_R}"
+}
+
+glyph_seg_branch() {
+  local branch dirty=""
+  branch=$(git symbolic-ref --short HEAD 2>/dev/null) \
+    || branch=$(git describe --tags --exact-match 2>/dev/null) \
+    || return 0
+  git diff --quiet --ignore-submodules --dirty 2>/dev/null || dirty=" *"
+  print -rn -- "${GLYPH_C_MUTED}  on ${GLYPH_C_BRANCH}${branch}${dirty}${GLYPH_R}"
+}
+
+glyph_arrow_box() {
+  if (( GLYPH_EXIT == 0 )); then
+    print -rn -- "${GLYPH_C_OK}╰─❯${GLYPH_R} "
+  else
+    print -rn -- "${GLYPH_C_ERR}╰─✘ ${GLYPH_C_ERR}❯${GLYPH_R} "
+  fi
+}
+
+glyph_arrow_plain() {
+  if (( GLYPH_EXIT == 0 )); then
+    print -rn -- "${GLYPH_C_OK}❯${GLYPH_R} "
+  else
+    print -rn -- "${GLYPH_C_ERR}❯${GLYPH_R} "
+  fi
+}
+
+glyph_arrow_icon() {
+  if (( GLYPH_EXIT == 0 )); then
+    print -rn -- "${GLYPH_C_OK}➜${GLYPH_R}  "
+  else
+    print -rn -- "${GLYPH_C_ERR}✘ ➜${GLYPH_R}  "
+  fi
+}
+
+glyph_arrow_block() {
+  if (( GLYPH_EXIT == 0 )); then
+    print -rn -- "${GLYPH_C_MUTED}└─[${GLYPH_C_OK}❯${GLYPH_C_MUTED}]${GLYPH_R} "
+  else
+    print -rn -- "${GLYPH_C_MUTED}└─[${GLYPH_C_ERR}✘${GLYPH_C_MUTED}]${GLYPH_R} "
+  fi
+}
+"##;
+
+const ZSH_GLYPH: &str = r##"glyph_prompt_build() {
+  print -rn -- "${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_git)"
+}
+
+PROMPT='$(glyph_prompt_build)
+$(glyph_arrow_box)'
+RPROMPT=""
+"##;
+
+const ZSH_MINIMAL: &str = r##"glyph_prompt_build() {
+  print -rn -- "$(glyph_seg_dir) $(glyph_arrow_plain)"
+}
+
+PROMPT='$(glyph_prompt_build)'
+RPROMPT=""
+"##;
+
+const ZSH_FLECHA: &str = r##"glyph_prompt_build() {
+  print -rn -- "$(glyph_arrow_icon)$(glyph_seg_dir)$(glyph_seg_git) "
+}
+
+PROMPT='$(glyph_prompt_build)'
+RPROMPT=""
+"##;
+
+const ZSH_PRO: &str = r##"glyph_prompt_build() {
+  print -rn -- "${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_branch)"
+}
+
+PROMPT='$(glyph_prompt_build)
+$(glyph_arrow_box)'
+RPROMPT=""
+"##;
+
+const ZSH_BLOQUE: &str = r##"glyph_seg_git_block() {
+  local branch dirty=""
+  branch=$(git symbolic-ref --short HEAD 2>/dev/null) \
+    || branch=$(git describe --tags --exact-match 2>/dev/null) \
+    || return 0
+  git diff --quiet --ignore-submodules --dirty 2>/dev/null || dirty=" *"
+  print -rn -- "${GLYPH_C_MUTED}]─[${GLYPH_C_BRANCH}${branch}${dirty}${GLYPH_R}"
+}
+
+glyph_prompt_build() {
+  print -rn -- "${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}%n@%m${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}%~${GLYPH_R}$(glyph_seg_git_block)"
+}
+
+PROMPT='$(glyph_prompt_build)
+$(glyph_arrow_block)'
+RPROMPT=""
+"##;
+
+/// Common bash integration: user config + shared segments + style dispatcher.
+const BASH_SHARED: &str = r##"# Generated by Glyph Terminal - unified prompt (@STYLE@), identical on every OS.
+source /etc/profile 2>/dev/null
+for _f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  [ -f "$_f" ] && . "$_f" && break
+done
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+
+# --- Glyph unified prompt --------------------------------------------------
+GLYPH_C_MUTED=$'\[\e[@C_MUTED@m\]'
+GLYPH_C_USER=$'\[\e[@C_USER@m\]'
+GLYPH_C_DIR=$'\[\e[@C_DIR@m\]'
+GLYPH_C_GIT=$'\[\e[@C_GIT@m\]'
+GLYPH_C_BRANCH=$'\[\e[@C_BRANCH@m\]'
+GLYPH_C_OK=$'\[\e[@C_OK@m\]'
+GLYPH_C_ERR=$'\[\e[@C_ERR@m\]'
+GLYPH_C_RESET=$'\[\e[0m\]'
+
+_glyph_branch() {
+  local branch
+  branch=$(git symbolic-ref --short HEAD 2>/dev/null) \
+    || branch=$(git describe --tags --exact-match 2>/dev/null) \
+    || { printf ''; return; }
+  printf '%s' "$branch"
+}
+
+_glyph_dirty() {
+  git diff --quiet --ignore-submodules --dirty 2>/dev/null || printf ' *'
+}
+
+_glyph_box_arrow() {
+  if [ "$1" -eq 0 ]; then printf '%s╰─❯%s ' "$GLYPH_C_OK" "$GLYPH_C_RESET"
+  else printf '%s╰─✘ %s❯%s ' "$GLYPH_C_ERR" "$GLYPH_C_ERR" "$GLYPH_C_RESET"; fi
+}
+
+_glyph_plain_arrow() {
+  if [ "$1" -eq 0 ]; then printf '%s❯%s ' "$GLYPH_C_OK" "$GLYPH_C_RESET"
+  else printf '%s❯%s ' "$GLYPH_C_ERR" "$GLYPH_C_RESET"; fi
+}
+
+_glyph_icon_arrow() {
+  if [ "$1" -eq 0 ]; then printf '%s➜%s  ' "$GLYPH_C_OK" "$GLYPH_C_RESET"
+  else printf '%s✘ ➜%s  ' "$GLYPH_C_ERR" "$GLYPH_C_RESET"; fi
+}
+
+_glyph_block_arrow() {
+  if [ "$1" -eq 0 ]; then printf '%s└─[%s❯%s] %s' "$GLYPH_C_MUTED" "$GLYPH_C_OK" "$GLYPH_C_MUTED" "$GLYPH_C_RESET"
+  else printf '%s└─[%s✘%s] %s' "$GLYPH_C_MUTED" "$GLYPH_C_ERR" "$GLYPH_C_MUTED" "$GLYPH_C_RESET"; fi
+}
+"##;
+
+const BASH_GLYPH: &str = r##"_glyph_build() {
+  local status=$? branch dirty="" git_segment="" arrow
+  branch=$(_glyph_branch)
+  dirty=$(_glyph_dirty)
+  if [ -n "$branch" ]; then
+    git_segment=$(printf '%s git:(%s%s%s%s)' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
+  fi
+  arrow=$(_glyph_box_arrow "$status")
+  PS1="${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment}
+${arrow}"
+}
+
+PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+"##;
+
+const BASH_MINIMAL: &str = r##"_glyph_build() {
+  local status=$? arrow
+  arrow=$(_glyph_plain_arrow "$status")
+  PS1="${GLYPH_C_DIR}\w${GLYPH_C_RESET} ${arrow}"
+}
+
+PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+"##;
+
+const BASH_FLECHA: &str = r##"_glyph_build() {
+  local status=$? branch dirty="" git_segment="" arrow
+  branch=$(_glyph_branch)
+  dirty=$(_glyph_dirty)
+  if [ -n "$branch" ]; then
+    git_segment=$(printf '%s git:(%s%s%s%s)' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
+  fi
+  arrow=$(_glyph_icon_arrow "$status")
+  PS1="${arrow}${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment} "
+}
+
+PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+"##;
+
+const BASH_PRO: &str = r##"_glyph_build() {
+  local status=$? branch dirty="" on_segment="" arrow
+  branch=$(_glyph_branch)
+  dirty=$(_glyph_dirty)
+  if [ -n "$branch" ]; then
+    on_segment=$(printf '%s  on %s%s%s%s' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
+  fi
+  arrow=$(_glyph_box_arrow "$status")
+  PS1="${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  in ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${on_segment}
+${arrow}"
+}
+
+PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+"##;
+
+const BASH_BLOQUE: &str = r##"_glyph_build() {
+  local status=$? branch dirty="" block_segment="" arrow
+  branch=$(_glyph_branch)
+  dirty=$(_glyph_dirty)
+  if [ -n "$branch" ]; then
+    block_segment=$(printf '%s─[%s%s%s%s]' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
+  fi
+  arrow=$(_glyph_block_arrow "$status")
+  PS1="${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}\w${GLYPH_C_RESET}${GLYPH_C_MUTED}]${block_segment}
+${arrow}"
+}
+
+PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+"##;
+
+fn zsh_integration(colors: &PromptColors, style: &str) -> String {
+    let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
+    let inject = |template: &str| -> String {
+        let mut out = template.to_string();
+        for (token, color) in [
+            ("@C_MUTED@", colors.muted),
+            ("@C_USER@", colors.user),
+            ("@C_DIR@", colors.dir),
+            ("@C_GIT@", colors.git),
+            ("@C_BRANCH@", colors.branch),
+            ("@C_OK@", colors.ok),
+            ("@C_ERR@", colors.err),
+        ] {
+            let value = rgb(color);
+            out = out.replace(token, &value);
+        }
+        out = out.replace("@STYLE@", style);
+        out
+    };
+    let body = match style {
+        "minimal" => ZSH_MINIMAL,
+        "flecha" => ZSH_FLECHA,
+        "pro" => ZSH_PRO,
+        "bloque" => ZSH_BLOQUE,
+        _ => ZSH_GLYPH,
+    };
+    format!("{}\n{}", inject(ZSH_SHARED), inject(body))
+}
+
+fn bash_integration(colors: &PromptColors, style: &str) -> String {
+    let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
+    let inject = |template: &str| -> String {
+        let mut out = template.to_string();
+        for (token, color) in [
+            ("@C_MUTED@", colors.muted),
+            ("@C_USER@", colors.user),
+            ("@C_DIR@", colors.dir),
+            ("@C_GIT@", colors.git),
+            ("@C_BRANCH@", colors.branch),
+            ("@C_OK@", colors.ok),
+            ("@C_ERR@", colors.err),
+        ] {
+            let value = rgb(color);
+            out = out.replace(token, &value);
+        }
+        out = out.replace("@STYLE@", style);
+        out
+    };
+    let body = match style {
+        "minimal" => BASH_MINIMAL,
+        "flecha" => BASH_FLECHA,
+        "pro" => BASH_PRO,
+        "bloque" => BASH_BLOQUE,
+        _ => BASH_GLYPH,
+    };
+    format!("{}\n{}", inject(BASH_SHARED), inject(body))
+}
+
 
 fn save_config(cfg: &AppConfig) {
     let Some(path) = config_path() else { return; };
@@ -141,7 +589,7 @@ fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\n",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
@@ -152,7 +600,9 @@ fn save_config(cfg: &AppConfig) {
         cfg.window_width.round() as i64,
         cfg.window_height.round() as i64,
         cfg.window_maximized,
-        cfg.window_fullscreen
+        cfg.window_fullscreen,
+        cfg.glyph_prompt,
+        cfg.prompt_style
     );
     let _ = std::fs::write(&path, content);
     #[cfg(unix)]
@@ -429,6 +879,8 @@ pub struct GlyphApp {
     saved_window_at: std::time::Instant,
     ctx: Option<egui::Context>,
     dock_icon_frames: u32,
+    glyph_prompt: bool,
+    prompt_style: String,
 }
 
 impl GlyphApp {
@@ -483,6 +935,8 @@ impl GlyphApp {
             saved_window_at: std::time::Instant::now(),
             ctx: Some(cc.egui_ctx.clone()),
             dock_icon_frames: 0,
+            glyph_prompt: cfg.glyph_prompt,
+            prompt_style: cfg.prompt_style.clone(),
         }
     }
 
@@ -531,6 +985,8 @@ impl GlyphApp {
             window_height: state.1,
             window_maximized: state.2,
             window_fullscreen: state.3,
+            glyph_prompt: self.glyph_prompt,
+            prompt_style: self.prompt_style.clone(),
         });
         self.saved_window = state;
         self.saved_window_at = std::time::Instant::now();
@@ -672,6 +1128,8 @@ impl GlyphApp {
             window_height: self.saved_window.1,
             window_maximized: self.saved_window.2,
             window_fullscreen: self.saved_window.3,
+            glyph_prompt: self.glyph_prompt,
+            prompt_style: self.prompt_style.clone(),
         });
     }
 
@@ -683,6 +1141,9 @@ impl GlyphApp {
             }
         }
         setup_style(ctx, &theme);
+        // Regenerate the shell integration files so new tabs pick up the
+        // prompt colors of the new theme (existing shells keep theirs).
+        ensure_shell_integration(&theme, &self.prompt_style, self.glyph_prompt);
         self.set_status(format!("Tema aplicado: {}", theme.name));
         self.save_settings();
     }
@@ -2635,6 +3096,29 @@ impl GlyphApp {
                         });
                         ui.add_space(8.0);
 
+                        // Unified prompt
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Prompt").color(text));
+                            ui.label(RichText::new("Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.").color(muted).size(11.5));
+                            ui.add_space(4.0);
+                            if ui
+                                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
+                                .changed()
+                            {
+                                ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
+                                self.save_settings();
+                                self.set_status(
+                                    if self.glyph_prompt {
+                                        "Prompt unificado activado (nuevas pestañas)"
+                                    } else {
+                                        "Prompt del sistema activado (nuevas pestañas)"
+                                    }
+                                    .to_string(),
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+
                         // Cursor style
                         ui.group(|ui| {
                             ui.label(RichText::new("Cursor").color(text));
@@ -3801,6 +4285,82 @@ fn setup_style(ctx: &egui::Context, theme: &Theme) {
     ctx.set_style(style);
 }
 
+/// Live preview of a prompt style, drawn with the active theme colors.
+fn render_prompt_preview(ui: &mut egui::Ui, style: &str, c: &PromptColors) {
+    let mono = |text: &str, color: Color32| RichText::new(text.to_string()).color(color).monospace();
+    let muted = |text: &str| mono(text, c.muted);
+
+    match style {
+        "minimal" => {
+            ui.horizontal(|ui| {
+                ui.label(mono("~/proyecto", c.dir));
+                ui.label(mono("  ", c.muted));
+                ui.label(mono("❯", c.ok));
+            });
+        }
+        "flecha" => {
+            ui.horizontal(|ui| {
+                ui.label(mono("➜  ", c.ok));
+                ui.label(mono("~/proyecto", c.dir));
+                ui.label(muted(" git:("));
+                ui.label(mono("main", c.branch));
+                ui.label(muted(")"));
+            });
+        }
+        "pro" => {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(muted("╭─  "));
+                    ui.label(mono("mario@macbook", c.user));
+                    ui.label(muted("  in  "));
+                    ui.label(mono("~/proyecto", c.dir));
+                    ui.label(muted("  on  "));
+                    ui.label(mono("main", c.branch));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(mono("╰─", c.ok));
+                    ui.label(mono(" ❯ ", c.muted));
+                });
+            });
+        }
+        "bloque" => {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(muted("┌─["));
+                    ui.label(mono("mario@macbook", c.user));
+                    ui.label(muted("]─["));
+                    ui.label(mono("~/proyecto", c.dir));
+                    ui.label(muted("]─["));
+                    ui.label(mono("main", c.branch));
+                    ui.label(muted("]"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(muted("└─["));
+                    ui.label(mono("❯", c.ok));
+                    ui.label(muted("]"));
+                });
+            });
+        }
+        _ => {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(muted("╭─  "));
+                    ui.label(mono("mario@macbook", c.user));
+                    ui.label(muted("  "));
+                    ui.label(mono("~/proyecto", c.dir));
+                    ui.label(muted(" git:("));
+                    ui.label(mono("main", c.branch));
+                    ui.label(muted(")"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(mono("╰─", c.ok));
+                    ui.label(mono(" ❯ ", c.muted));
+                });
+            });
+        }
+    }
+}
+
 /// TextEdit with a subtle placeholder drawn in a very muted gray.
 fn styled_text_edit(
     ui: &mut egui::Ui,
@@ -4099,12 +4659,14 @@ mod tests {
             window_height: 640.0,
             window_maximized: true,
             window_fullscreen: false,
+            glyph_prompt: true,
+            prompt_style: "glyph".to_string(),
         };
         // write manually using same format
         let content = format!(
-            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\n",
+            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
             cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style,
-            cfg.window_width as i64, cfg.window_height as i64, cfg.window_maximized, cfg.window_fullscreen
+            cfg.window_width as i64, cfg.window_height as i64, cfg.window_maximized, cfg.window_fullscreen, cfg.glyph_prompt, cfg.prompt_style
         );
         std::fs::write(&path, content).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -4123,6 +4685,8 @@ mod tests {
                 "window_height" => loaded.window_height = v.trim().parse().unwrap(),
                 "window_maximized" => loaded.window_maximized = v.trim() == "true",
                 "window_fullscreen" => loaded.window_fullscreen = v.trim() == "true",
+                "glyph_prompt" => loaded.glyph_prompt = v.trim() == "true",
+                "prompt_style" => loaded.prompt_style = v.trim().to_string(),
                 _ => {}
             }
         }
@@ -4137,6 +4701,8 @@ mod tests {
         assert_eq!(loaded.window_height, 640.0);
         assert!(loaded.window_maximized);
         assert!(!loaded.window_fullscreen);
+        assert!(loaded.glyph_prompt);
+        assert_eq!(loaded.prompt_style, "glyph");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

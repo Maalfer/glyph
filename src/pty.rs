@@ -92,8 +92,30 @@ impl PtyHandle {
                 cmd.env("PATH", seeded);
             }
         }
-        if !cfg!(windows) {
-            let basename = shell.rsplit('/').next().unwrap_or(&shell).to_lowercase();
+        let basename = if cfg!(windows) {
+            String::new()
+        } else {
+            shell.rsplit('/').next().unwrap_or(&shell).to_lowercase()
+        };
+        // Unified Glyph prompt: same prompt on every OS. zsh gets it through
+        // ZDOTDIR (keeps -l so user profiles load); bash through --rcfile
+        // (which sources /etc/profile and the user's profile itself).
+        let mut login_shell = !cfg!(windows) && !basename.is_empty();
+        if let Some((dir, style)) = crate::app::shell_integration() {
+            match basename.as_str() {
+                "zsh" => {
+                    cmd.env("ZDOTDIR", &dir);
+                }
+                "bash" => {
+                    cmd.arg("--rcfile");
+                    cmd.arg(dir.join("bashrc"));
+                    cmd.env("GLYPH_STYLE", &style);
+                    login_shell = false; // the rcfile sources profiles itself
+                }
+                _ => {}
+            }
+        }
+        if login_shell {
             let login_shells = ["zsh", "bash", "fish", "dash", "sh", "ksh", "tcsh", "csh"];
             if login_shells.contains(&basename.as_str()) {
                 cmd.arg("-l");
