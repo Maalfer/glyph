@@ -595,7 +595,14 @@ impl Terminal {
             .min(self.rows);
         let n = n.min(region_len);
         for _ in 0..n {
-            if self.scroll_top == 0 && self.alt_screen.is_none() {
+            // Only archive into scrollback when the region is the whole screen;
+            // a partial region (e.g. apt's DECSTBM reserving the bottom row for
+            // its progress bar) must scroll on its own, leaving the rows below
+            // `scroll_bottom` untouched.
+            if self.scroll_top == 0
+                && self.scroll_bottom + 1 == self.rows
+                && self.alt_screen.is_none()
+            {
                 let line = self.screen.remove(0);
                 self.scrollback.push_back(line);
                 if self.scrollback.len() > self.max_scrollback {
@@ -1216,6 +1223,7 @@ impl<'a> Perform for Performer<'a> {
                 match mode {
                     0 => {
                         for c in col..self.t.cols {
+                            self.t.clear_wide_overlap(row, c);
                             self.t.screen[row][c] = erase;
                         }
                         for r in (row + 1)..self.t.rows {
@@ -1227,6 +1235,7 @@ impl<'a> Perform for Performer<'a> {
                             self.t.screen[r] = self.t.erase_line();
                         }
                         for c in 0..=col {
+                            self.t.clear_wide_overlap(row, c);
                             self.t.screen[row][c] = erase;
                         }
                     }
@@ -1251,16 +1260,19 @@ impl<'a> Perform for Performer<'a> {
                 match mode {
                     0 => {
                         for c in col..self.t.cols {
+                            self.t.clear_wide_overlap(row, c);
                             self.t.screen[row][c] = erase;
                         }
                     }
                     1 => {
                         for c in 0..=col {
+                            self.t.clear_wide_overlap(row, c);
                             self.t.screen[row][c] = erase;
                         }
                     }
                     2 => {
                         for c in 0..self.t.cols {
+                            self.t.clear_wide_overlap(row, c);
                             self.t.screen[row][c] = erase;
                         }
                     }
@@ -2009,5 +2021,160 @@ mod tests {
         assert!(!row[1].inverse);
         assert_eq!(row[2].c, ' ');
         assert_eq!(row[3].c, '-');
+    }
+
+    // Regression: apt's fancy progress (PackageManagerFancy) reserves the last
+    // screen row via a DECSTBM scroll region (ESC[0;<rows-1>r) that excludes it,
+    // then redraws the bar on that row with ESC[<rows>;0f while relayed dpkg
+    // lines ("Removing x...\n") scroll only the region above. The parser used to
+    // scroll the whole screen whenever scroll_top == 0, dragging the pinned bar
+    // up into the region and leaving a "staircase" of old bars behind.
+    #[test]
+    fn apt_fancy_progress_stays_pinned_with_partial_scroll_region() {
+        let (cols, rows) = (40, 6);
+        let mut t = Terminal::new(cols, rows);
+        let green = ansi_color(2);
+
+        // apt SetupTerminalScrollArea(rows): "\n" ESC7 ESC[0;<rows-1>r ESC8 ESC[1A
+        t.advance_bytes(b"\n\x1b7\x1b[0;5r\x1b8\x1b[1A");
+        assert_eq!((t.scroll_top, t.scroll_bottom), (0, 4));
+
+        // Normal output; the last CRLF hits scroll_bottom and must scroll the
+        // region only, leaving the reserved bottom row blank.
+        t.advance_bytes(b"Reading package lists... Done\r\nThe following will be REMOVED:\r\n  liba libb libc\r\n(Reading database ...)\r\n");
+        assert_eq!(t.scrollback.len(), 0); // partial region: no scrollback archive
+        let last: String = t.visible_lines()[5].0.iter().map(|c| c.c).collect();
+        assert!(last.trim().is_empty());
+
+        // Repeated DrawStatusLine() + interleaved dpkg relay line per package
+        // (relayed lines arrive as \r\n via the tty's ONLCR):
+        // ESC7 ESC[6;0f ESC[42m "Progress: [ NN%]" ESC[49m " " bar "]" ESC8
+        for (i, pct) in [10u8, 37, 53].iter().enumerate() {
+            let nfill = (*pct as usize) * 20 / 100;
+            let mut feed = String::from("\x1b7\x1b[6;0f\x1b[42m");
+            feed.push_str(&format!("Progress: [{pct:>3}%]"));
+            feed.push_str("\x1b[49m ");
+            feed.push_str(&"\u{2588}".repeat(nfill));
+            feed.push_str(&" ".repeat(20 - nfill));
+            feed.push_str("]\x1b8");
+            feed.push_str(&format!("rm pkg{i}\r\n"));
+            t.advance_bytes(feed.as_bytes());
+        }
+
+        // The pinned bar survives the scrolling output and shows only the last
+        // draw, starting at column 0.
+        let l5: String = t.visible_lines()[5].0.iter().map(|c| c.c).collect();
+        assert!(l5.starts_with("Progress: [ 53%]"), "got: {l5:?}");
+        let green_cells: Vec<usize> = t.visible_lines()[5]
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.bg == green)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(green_cells.len(), "Progress: [ 53%]".len());
+        assert_eq!(green_cells[0], 0);
+        assert_eq!(green_cells[green_cells.len() - 1], green_cells.len() - 1);
+
+        // No staircase: green progress cells appear on the pinned row only.
+        for (i, (line, _)) in t.visible_lines().iter().enumerate() {
+            if i == 5 {
+                continue;
+            }
+            let greens = line.iter().filter(|c| c.bg == green).count();
+            assert_eq!(greens, 0, "row {i} holds {greens} stale progress cells");
+            let blocks = line.iter().filter(|c| c.c == '\u{2588}').count();
+            assert_eq!(blocks, 0, "row {i} holds {blocks} stale bar blocks");
+        }
+    }
+
+    #[test]
+    fn partial_scroll_region_leaves_rows_below_untouched() {
+        let mut t = Terminal::new(10, 5);
+        t.advance_bytes(b"\x1b[4;1HAAA\x1b[5;1HBBB"); // markers below the region
+        t.advance_bytes(b"\x1b[0;2r"); // region rows 0..=1, cursor homed
+        t.advance_bytes(b"top\r\nmid\r\n"); // CRLF at scroll_bottom -> one region scroll
+        assert_eq!(t.scrollback.len(), 0);
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        let l1: String = t.visible_lines()[1].0.iter().map(|c| c.c).collect();
+        let l3: String = t.visible_lines()[3].0.iter().map(|c| c.c).collect();
+        let l4: String = t.visible_lines()[4].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("mid"));
+        assert!(l1.trim().is_empty());
+        assert!(l3.starts_with("AAA"), "row below region was disturbed: {l3:?}");
+        assert!(l4.starts_with("BBB"), "row below region was disturbed: {l4:?}");
+    }
+
+    #[test]
+    fn el_after_cr_erases_line_including_colored_cells() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"abcdef\x1b[42mGH\x1b[0m\r\x1b[K");
+        let row = &t.visible_lines()[0].0;
+        assert!(row.iter().all(|c| c.c == ' '));
+        // EL must not leave stale background-colored cells behind
+        assert!(row.iter().all(|c| c.bg == t.default_bg));
+    }
+
+    // xterm semantics: CR only moves the cursor, it never erases. A shorter
+    // rewrite over a longer line keeps the old tail unless EL clears it.
+    #[test]
+    fn cr_shorter_rewrite_without_el_keeps_tail() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"abcdefgh\rXY");
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("XYcdefgh"), "got: {l0:?}");
+    }
+
+    #[test]
+    fn cr_shorter_rewrite_with_el_erases_tail() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"abcdefgh\rXY\x1b[K");
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("XY"), "got: {l0:?}");
+        assert!(l0[2..].chars().all(|c| c == ' '), "got: {l0:?}");
+    }
+
+    #[test]
+    fn ed0_from_cursor_clears_rest_of_screen() {
+        let mut t = Terminal::new(10, 5);
+        t.advance_bytes(b"aaa\r\nbbb\r\nccc\r\nddd\r\neee");
+        t.advance_bytes(b"\x1b[2;4H\x1b[J"); // row 2, col 4 (1-based)
+        let lines = t.visible_lines();
+        let l1: String = lines[1].0.iter().map(|c| c.c).collect();
+        assert!(l1.starts_with("bbb"));
+        assert!(l1[3..].chars().all(|c| c == ' '));
+        for r in 2..5 {
+            let l: String = lines[r].0.iter().map(|c| c.c).collect();
+            assert!(l.trim().is_empty(), "row {r} not erased: {l:?}");
+        }
+    }
+
+    // xterm semantics: a bare LF is an index (down one row, same column);
+    // only CR (or CRLF via the tty's ONLCR) returns to column 0.
+    #[test]
+    fn bare_lf_keeps_column() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"ab\ncd");
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        let l1: String = t.visible_lines()[1].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("ab"));
+        assert_eq!(l1[2..4].to_string(), "cd");
+        assert_eq!(t.cursor.col, 4);
+    }
+
+    // EL/ED must not leave orphan wide-char spacer cells ("invisible ghosts").
+    #[test]
+    fn el_clears_wide_char_without_ghost_spacer() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes("好".as_bytes()); // wide char at cols 0-1
+        t.advance_bytes(b"\r\x1b[K");
+        let row = &t.visible_lines()[0].0;
+        assert!(row.iter().all(|c| c.c == ' '));
+        assert!(row.iter().all(|c| c.width == 1), "orphan spacer left behind");
+        let mut t2 = Terminal::new(10, 2);
+        t2.advance_bytes("好".as_bytes());
+        t2.advance_bytes(b"\r\x1b[2X");
+        let row2 = &t2.visible_lines()[0].0;
+        assert!(row2.iter().all(|c| c.width == 1));
     }
 }
