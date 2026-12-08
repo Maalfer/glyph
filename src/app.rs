@@ -407,6 +407,7 @@ pub struct GlyphApp {
     last_viewport_title: String,
     dragging_window: bool,
     rounded_corners_applied: bool,
+    drag_press_pos: Option<egui::Pos2>,
 }
 
 impl GlyphApp {
@@ -450,6 +451,7 @@ impl GlyphApp {
             last_viewport_title: String::new(),
             dragging_window: false,
             rounded_corners_applied: false,
+            drag_press_pos: None,
         }
     }
 
@@ -1430,16 +1432,41 @@ impl GlyphApp {
         if !primary_down || fresh_press {
             self.dragging_window = false;
         }
+        if !primary_down {
+            self.drag_press_pos = None;
+        }
         if in_bar && !wants_pointer {
             if double_clicked {
                 self.dragging_window = false;
-                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                self.drag_press_pos = None;
+                // macOS convention: double-clicking the title bar fills the
+                // screen; other platforms zoom the window.
+                #[cfg(target_os = "macos")]
+                {
+                    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
             } else if fresh_press {
-                // Start the move on the press itself (native feel): works with
-                // a single click-drag on both X11 and Wayland.
-                self.dragging_window = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                // Remember where the press started; the native drag only
+                // begins once the pointer moves, so a double-click (two quick
+                // presses without movement) still reaches egui instead of
+                // being swallowed by the OS drag grab.
+                if let Some(p) = pointer_pos {
+                    self.drag_press_pos = Some(p);
+                }
+            } else if primary_down {
+                if let (Some(start), Some(p)) = (self.drag_press_pos, pointer_pos) {
+                    if p.distance(start) >= 5.0 {
+                        self.drag_press_pos = None;
+                        self.dragging_window = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                }
             }
         }
     }
