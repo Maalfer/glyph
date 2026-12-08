@@ -689,13 +689,22 @@ impl GlyphApp {
         // Manual resize for frameless window (needed on X11)
         let Some(pos) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos())) else { return; };
         let rect = ctx.screen_rect();
-        let margin = 6.0;
-        let left = pos.x - rect.left() <= margin;
-        let right = rect.right() - pos.x <= margin;
-        let top = pos.y - rect.top() <= margin;
-        let bottom = rect.bottom() - pos.y <= margin;
+        // Generous hit zones: native macOS resize borders are thin and hard
+        // to grab on frameless windows, so corners get a wide square and the
+        // edges a comfortable band.
+        const EDGE: f32 = 8.0;
+        const CORNER: f32 = 22.0;
+        let left_e = pos.x - rect.left() <= EDGE;
+        let right_e = rect.right() - pos.x <= EDGE;
+        let top_e = pos.y - rect.top() <= EDGE;
+        let bottom_e = rect.bottom() - pos.y <= EDGE;
+        let left_c = pos.x - rect.left() <= CORNER;
+        let right_c = rect.right() - pos.x <= CORNER;
+        let top_c = pos.y - rect.top() <= CORNER;
+        let bottom_c = rect.bottom() - pos.y <= CORNER;
 
-        let (dir, cursor) = match (left, right, top, bottom) {
+        // Corners first (larger squares), then plain edges.
+        let (dir, cursor) = match (left_c, right_c, top_c, bottom_c) {
             (true, _, true, _) => (Some(egui::viewport::ResizeDirection::NorthWest), egui::CursorIcon::ResizeNwSe),
             (_, true, true, _) => (Some(egui::viewport::ResizeDirection::NorthEast), egui::CursorIcon::ResizeNeSw),
             (true, _, _, true) => (Some(egui::viewport::ResizeDirection::SouthWest), egui::CursorIcon::ResizeNeSw),
@@ -705,6 +714,22 @@ impl GlyphApp {
             (_, _, true, _) => (Some(egui::viewport::ResizeDirection::North), egui::CursorIcon::ResizeVertical),
             (_, _, _, true) => (Some(egui::viewport::ResizeDirection::South), egui::CursorIcon::ResizeVertical),
             _ => (None, egui::CursorIcon::Default),
+        };
+        // Corners first (larger squares), then plain edges. Plain edges only
+        // trigger inside their narrower band so clicks near the terminal
+        // content (e.g. the bottom prompt row) are not stolen.
+        let is_corner = matches!(
+            dir,
+            Some(egui::viewport::ResizeDirection::NorthWest)
+                | Some(egui::viewport::ResizeDirection::NorthEast)
+                | Some(egui::viewport::ResizeDirection::SouthWest)
+                | Some(egui::viewport::ResizeDirection::SouthEast)
+        );
+        let within_edge_band = left_e || right_e || top_e || bottom_e;
+        let (dir, cursor) = if dir.is_some() && (is_corner || within_edge_band) {
+            (dir, cursor)
+        } else {
+            (None, egui::CursorIcon::Default)
         };
 
         if let Some(dir) = dir {
