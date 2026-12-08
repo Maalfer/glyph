@@ -42,7 +42,14 @@ fn main() -> Result<()> {
     eframe::run_native(
         "Glyph Terminal",
         options,
-        Box::new(move |cc| Ok(Box::new(GlyphApp::new(cc, pty, cols as usize, rows as usize)))),
+        Box::new(move |cc| {
+            Ok(Box::new(GlyphApp::new(
+                cc,
+                pty,
+                cols as usize,
+                rows as usize,
+            )))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;
 
