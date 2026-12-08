@@ -406,6 +406,7 @@ pub struct GlyphApp {
     custom_color: String,
     last_viewport_title: String,
     dragging_window: bool,
+    rounded_corners_applied: bool,
 }
 
 impl GlyphApp {
@@ -448,6 +449,7 @@ impl GlyphApp {
             custom_color: String::new(),
             last_viewport_title: String::new(),
             dragging_window: false,
+            rounded_corners_applied: false,
         }
     }
 
@@ -2626,10 +2628,16 @@ impl GlyphApp {
 }
 
 impl eframe::App for GlyphApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.drain_ptys() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if !self.rounded_corners_applied {
+            // Best-effort window polish; retried until the native window
+            // handle becomes available from the first rendered frame.
+            self.rounded_corners_applied = crate::macos_window::apply_rounded_corners(frame);
         }
         self.handle_escapes(ctx);
         self.handle_global_shortcuts(ctx);

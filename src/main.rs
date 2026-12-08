@@ -1,5 +1,7 @@
 mod app;
 mod icons;
+#[cfg(target_os = "macos")]
+mod macos_window;
 mod pty;
 mod session;
 mod terminal;
@@ -63,7 +65,10 @@ fn main() -> Result<()> {
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([500.0, 300.0])
         .with_decorations(false)
-        .with_transparent(false);
+        // Transparent surface on macOS so the rounded window corners (applied
+        // natively in macos_window.rs) reveal the desktop instead of a black
+        // square corner.
+        .with_transparent(cfg!(target_os = "macos"));
 
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
