@@ -1209,9 +1209,15 @@ impl GlyphApp {
                 }
                 if ctx_clear_terminal {
                     let tab = self.active_tab_mut();
-                    tab.term.clear();
                     tab.sel_start = None;
                     tab.sel_end = None;
+                    // Same behavior as running `clear` in the shell (keeps prompt)
+                    if tab.term.alt_screen.is_none() {
+                        let _ = tab.pty.write(b"clear\r");
+                    } else {
+                        // Fallback for alternate screen apps
+                        let _ = tab.pty.write(b"\x0c");
+                    }
                 }
 
                 if cols != self.active_tab().last_cols || rows != self.active_tab().last_rows {
