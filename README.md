@@ -8,9 +8,9 @@ Terminal moderna en Rust.
 
 ## Capturas
 
-| Terminal | Temas |
-| --- | --- |
-| ![Terminal](screenshots/terminal-usage.png) | ![Temas](screenshots/theme-picker.png) |
+| Temas |
+| --- |
+| ![Temas](screenshots/theme-picker.png) |
 
 | Ventana principal | Color de pestaña |
 | --- | --- |
