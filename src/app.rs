@@ -282,13 +282,17 @@ GLYPH_R=$'%{\e[0m%}'
 GLYPH_EXIT=0
 GLYPH_FIRST=1
 glyph_capture_status() {
+  # Capture $? FIRST. NOTE: do not name this local variable `status` — in zsh
+  # `status` is a special parameter tied to $?, and reading it after other
+  # commands yields their status instead of the user's last exit code.
+  local glyph_st=$?
   # The very first prompt (right after the startup scripts) is always green;
   # afterwards reflect the real exit status of the previous command.
   if (( GLYPH_FIRST )); then
     GLYPH_FIRST=0
     GLYPH_EXIT=0
   else
-    GLYPH_EXIT=$?
+    GLYPH_EXIT=$glyph_st
   fi
 }
 autoload -Uz add-zsh-hook
@@ -2956,6 +2960,53 @@ impl GlyphApp {
                                 ui.add_space(6.0);
                             }
                         });
+
+                        ui.add_space(10.0);
+                        // Prompt unificado: estilo + estado, junto a los temas
+                        // porque es personalización de apariencia.
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Prompt").color(accent).strong());
+                            ui.label(RichText::new("Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.").color(muted).size(11.5));
+                            ui.add_space(4.0);
+                            if ui
+                                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
+                                .changed()
+                            {
+                                ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
+                                self.save_settings();
+                                self.set_status(
+                                    if self.glyph_prompt {
+                                        "Prompt unificado activado (nuevas pestañas)"
+                                    } else {
+                                        "Prompt del sistema activado (nuevas pestañas)"
+                                    }
+                                    .to_string(),
+                                );
+                            }
+                            if self.glyph_prompt {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Estilo").color(muted));
+                                ui.horizontal(|ui| {
+                                    for style in PROMPT_STYLES {
+                                        let selected = self.prompt_style == style;
+                                        if ui
+                                            .selectable_label(
+                                                selected,
+                                                RichText::new(prompt_style_label(style)).color(if selected { accent } else { text }),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.prompt_style = style.to_string();
+                                            ensure_shell_integration(&self.theme, &self.prompt_style, true);
+                                            self.save_settings();
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Vista previa").color(muted));
+                                render_prompt_preview(ui, &self.prompt_style, &prompt_colors(&self.theme));
+                            }
+                        });
                     }
                     SettingsTab::Apariencia => {
                         ui.label(RichText::new("Apariencia").color(accent).strong());
@@ -3096,29 +3147,6 @@ impl GlyphApp {
                         });
                         ui.add_space(8.0);
 
-                        // Unified prompt
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Prompt").color(text));
-                            ui.label(RichText::new("Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.").color(muted).size(11.5));
-                            ui.add_space(4.0);
-                            if ui
-                                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
-                                .changed()
-                            {
-                                ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
-                                self.save_settings();
-                                self.set_status(
-                                    if self.glyph_prompt {
-                                        "Prompt unificado activado (nuevas pestañas)"
-                                    } else {
-                                        "Prompt del sistema activado (nuevas pestañas)"
-                                    }
-                                    .to_string(),
-                                );
-                            }
-                        });
-                        ui.add_space(8.0);
-
                         // Cursor style
                         ui.group(|ui| {
                             ui.label(RichText::new("Cursor").color(text));
@@ -3230,7 +3258,7 @@ impl GlyphApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Glyph Terminal v0.2").color(muted).size(11.0));
+                    ui.label(RichText::new(format!("Glyph Terminal v{}", env!("CARGO_PKG_VERSION"))).color(muted).size(11.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Cerrar").clicked() { close = true; }
                     });
