@@ -12,15 +12,6 @@
   <a href="https://github.com/Maalfer/glyph/actions/workflows/ci.yml">
     <img src="https://github.com/Maalfer/glyph/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
-  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-apt.yml">
-    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-apt.yml/badge.svg" alt="APT" />
-  </a>
-  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-dmg.yml">
-    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-dmg.yml/badge.svg" alt="DMG" />
-  </a>
-  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-exe.yml">
-    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-exe.yml/badge.svg" alt="EXE" />
-  </a>
   <a href="https://www.rust-lang.org/">
     <img src="https://img.shields.io/badge/lang-Rust-DEA584?logo=rust&logoColor=white" alt="Rust" />
   </a>
@@ -32,18 +23,18 @@
 
 ---
 
-## ✨ Características
+## Características
 
-- 🖥️ **Terminal real** — PTY nativo, shells interactivas de verdad (bash, zsh, fish, PowerShell…).
-- 🗂️ **Pestañas** — múltiples terminales en una ventana, con **colores opcionales por pestaña** para organizar tu trabajo.
-- 🪟 **Splits tipo tmux** — divide la vista horizontal o verticalmente y **arrstra los separadores** para redimensionar.
-- 💡 **Sugerencias inline** — autocompletado de comandos mientras escribes, directamente en el prompt.
-- 🎨 **Temas** — Dracula, Nord, Monokai, Solarized, tema claro y más, con selector visual integrado.
-- ⌨️ **Atajos de teclado** — todo lo importante a un Ctrl+Shift de distancia (ver la tabla de atajos más abajo).
-- 🖱️ **Soporte de ratón para TUIs** — funciona a la perfección con herramientas como *opencode* o *claude code*.
-- 🔒 **Seguro por diseño** — **no guarda contraseñas ni secrets en el historial**.
+- **Terminal real** — PTY nativo, shells interactivas de verdad (bash, zsh, fish, PowerShell…).
+- **Pestañas** — múltiples terminales en una ventana, con **colores opcionales por pestaña** para organizar tu trabajo.
+- **Splits tipo tmux** — divide la vista horizontal o verticalmente y **arrstra los separadores** para redimensionar.
+- **Sugerencias inline** — autocompletado de comandos mientras escribes, directamente en el prompt.
+- **Temas** — Dracula, Nord, Monokai, Solarized, tema claro y más, con selector visual integrado.
+- **Atajos de teclado** — todo lo importante a un Ctrl+Shift de distancia (ver la tabla de atajos más abajo).
+- **Soporte de ratón para TUIs** — funciona a la perfección con herramientas como *opencode* o *claude code*.
+- **Seguro por diseño** — **no guarda contraseñas ni secrets en el historial**.
 
-## 📸 Capturas
+## Capturas
 
 | Ventana principal | Splits tipo tmux |
 | --- | --- |
@@ -55,7 +46,7 @@
 
 *Barra de pestañas de altura completa, colores opcionales por pestaña y controles de ventana integrados.*
 
-## 📦 Instalación
+## Instalación
 
 ### Linux (APT)
 
@@ -83,7 +74,7 @@ brew install glyph-terminal
 > [!NOTE]
 > Descarga el instalador `.exe` más reciente desde la página de [Releases](https://github.com/Maalfer/glyph/releases/latest).
 
-## 🛠️ Construir desde código
+## Construir desde código
 
 Requisitos: [Rust](https://rustup.rs/) **stable** (se recomienda la última versión estable).
 
@@ -95,7 +86,7 @@ cargo build --release
 
 El binario resultante estará en `target/release/`.
 
-## ⌨️ Atajos de teclado
+## Atajos
 
 | Atajo | Acción |
 | --- | --- |
@@ -108,9 +99,9 @@ El binario resultante estará en `target/release/`.
 | `Ctrl+Shift+R` | Renombrar pestaña |
 | `Ctrl+,` | Abrir ajustes |
 | `Ctrl+Rueda` | Zoom (tamaño de fuente) |
-| Botón **Divisiones** (junto a `+`) | Split horizontal / vertical arrastrable |
+| `Ctrl+Shift+D` | Dividir panel (o clic derecho en la pestaña) |
 
-## 👤 Autor
+## Autor
 
 <p align="center">
   <a href="https://www.linkedin.com/in/maalfer1">
@@ -121,11 +112,11 @@ El binario resultante estará en `target/release/`.
   </a>
 </p>
 
-Hecho con 💙 por **[Maalfer](https://www.linkedin.com/in/maalfer1)**.
+Hecho por **[Maalfer](https://www.linkedin.com/in/maalfer1)**.
 
 ---
 
-## ⭐ Historial de estrellas
+## Historial de estrellas
 
 <p align="center">
   <a href="https://star-history.com/#Maalfer/glyph">
