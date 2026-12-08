@@ -155,7 +155,11 @@ impl GlyphApp {
         let theme = Theme::warp();
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, &theme);
-        let first = Tab::new(pty, cols, rows, &theme, 0);
+        let mut first = Tab::new(pty, cols, rows, &theme, 0);
+        if let Some(cwd) = first.pty.cwd() {
+            let n = short_cwd_name(&cwd);
+            if !n.is_empty() { first.title = n; }
+        }
         init_commands(collect_commands());
         Self {
             tabs: vec![first],
@@ -197,9 +201,28 @@ impl GlyphApp {
                 self.tabs
                     .push(Tab::new(pty, cols, rows, &self.theme, index));
                 self.active = self.tabs.len() - 1;
+                self.refresh_tab_titles();
                 self.set_status(format!("Nueva pestaña {}", index + 1));
             }
             Err(e) => self.set_status(format!("No se pudo crear pestaña: {e}")),
+        }
+    }
+
+    fn refresh_tab_titles(&mut self) {
+        for tab in self.tabs.iter_mut() {
+            if tab.custom_title.is_some() {
+                continue;
+            }
+            let cwd = tab.pty.cwd();
+            let fallback = tab.term.title.clone();
+            let default_name = cwd
+                .as_deref()
+                .map(short_cwd_name)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if fallback.trim().is_empty() { "Shell".to_string() } else { fallback }
+                });
+            tab.title = default_name;
         }
     }
 
@@ -244,13 +267,11 @@ impl GlyphApp {
             for r in responses {
                 let _ = self.active_tab_mut().pty.write(&r);
             }
-            let title = self.active_tab().term.title.clone();
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                if tab.custom_title.is_none() {
-                    tab.title = title;
-                }
-            }
+            self.refresh_tab_titles();
             self.active_tab_mut().update_suggestion();
+        } else {
+            // Still refresh cwd periodically even when no output
+            self.refresh_tab_titles();
         }
         alive
     }
@@ -996,6 +1017,12 @@ impl GlyphApp {
                         {
                             apply = true;
                         }
+                        if ui.button("Usar ruta").clicked() {
+                            self.tabs[self.active].custom_title = None;
+                            self.refresh_tab_titles();
+                            self.set_status("Nombre restablecido a la ruta actual".to_string());
+                            close = true;
+                        }
                         if ui.button("Cancelar").clicked() {
                             close = true;
                         }
@@ -1006,6 +1033,10 @@ impl GlyphApp {
                 if !t.is_empty() {
                     self.tabs[self.active].custom_title = Some(t);
                     self.set_status("Pestaña renombrada".to_string());
+                } else {
+                    self.tabs[self.active].custom_title = None;
+                    self.refresh_tab_titles();
+                    self.set_status("Nombre restablecido a la ruta actual".to_string());
                 }
             }
             self.rename_open = open && !apply && !close;
@@ -1367,6 +1398,19 @@ fn parse_hex_color(s: &str) -> Option<Color32> {
     let g = u8::from_str_radix(&t[2..4], 16).ok()?;
     let b = u8::from_str_radix(&t[4..6], 16).ok()?;
     Some(Color32::from_rgb(r, g, b))
+}
+
+fn short_cwd_name(path: &str) -> String {
+    if path.is_empty() { return "Shell".to_string(); }
+    let home = std::env::var("HOME").ok();
+    if Some(path) == home.as_deref() {
+        return "~".to_string();
+    }
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string())
 }
 
 fn theme_description(name: &str) -> &'static str {

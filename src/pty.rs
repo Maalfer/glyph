@@ -9,6 +9,7 @@ pub struct PtyHandle {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn portable_pty::Child + Send>,
+    child_pid: Option<u32>,
 }
 
 impl PtyHandle {
@@ -92,11 +93,13 @@ impl PtyHandle {
             }
         });
 
+        let child_pid = child.process_id();
         Ok(Self {
             rx,
             writer,
             master: pair.master,
             _child: child,
+            child_pid,
         })
     }
 
@@ -118,5 +121,19 @@ impl PtyHandle {
             })
             .context("failed to resize PTY")?;
         Ok(())
+    }
+
+    pub fn cwd(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            let pid = self.child_pid?;
+            let link = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+            return Some(link.to_string_lossy().to_string());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = self.child_pid;
+            None
+        }
     }
 }
