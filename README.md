@@ -62,11 +62,18 @@ sudo apt install -y glyph-terminal
 
 ### macOS (Homebrew)
 
-Vía tap oficial:
+Vía tap oficial (binario CLI, Apple Silicon e Intel):
 
 ```bash
 brew tap Maalfer/glyph https://github.com/Maalfer/glyph
-brew install glyph-terminal
+brew install Maalfer/glyph/glyph-terminal
+glyph-terminal --version
+```
+
+Alternativa: instalar la app en `/Applications` (DMG universal con icono, vía cask):
+
+```bash
+brew install --cask Maalfer/glyph/glyph-terminal
 ```
 
 ### Windows (.exe)

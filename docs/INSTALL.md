@@ -35,7 +35,7 @@ sudo apt install glyph-terminal
 
 ## Homebrew (tap/fórmula)
 
-Este repo incluye una fórmula en `Formula/glyph-terminal.rb`.
+Este repo es un tap: incluye una fórmula (`Formula/glyph-terminal.rb`) y una cask (`Casks/glyph-terminal.rb`).
 
 ### Opción A: instalar desde fórmula local (tras clonar)
 ```bash
@@ -45,26 +45,34 @@ brew install --formula ./Formula/glyph-terminal.rb
 ### Opción B: usar este repo como tap por URL
 ```bash
 brew tap Maalfer/glyph https://github.com/Maalfer/glyph
-brew install glyph-terminal
+brew install Maalfer/glyph/glyph-terminal
 ```
 
-> Nota: Homebrew por convención espera taps tipo `homebrew-<name>`. Si se desea el flujo estándar `brew tap Maalfer/glyph`, crear también el repo `Maalfer/homebrew-glyph` y copiar `Formula/glyph-terminal.rb`.
+### Opción C: app en /Applications (cask, DMG universal arm64 + x86_64)
+```bash
+brew tap Maalfer/glyph https://github.com/Maalfer/glyph
+brew install --cask Maalfer/glyph/glyph-terminal
+```
 
-### Actualizar SHA256 de la fórmula
-Después de publicar el release (cuando existan los `.tar.gz` en Releases):
+> Nota: Homebrew por convención espera taps tipo `homebrew-<name>`. Si se desea el flujo estándar `brew tap Maalfer/glyph`, crear también el repo `Maalfer/homebrew-glyph` y copiar `Formula/` y `Casks/`.
+
+### Actualizar SHA256 de la fórmula/cask
+Después de publicar el release (cuando existan los `.tar.gz` y el `.dmg` en Releases):
 
 ```bash
-./scripts/update-homebrew-formula.sh 0.1.20261208141213
+./scripts/update-homebrew-formula.sh 0.1.20261208151913
 git add Formula/glyph-terminal.rb
-git commit -m "chore(brew): update formula sha256 for v0.1.20261208141213"
+git commit -m "chore(brew): update formula sha256 for v0.1.20261208151913"
 git push
 ```
 
+Recuerda actualizar también el `sha256` del DMG universal en `Casks/glyph-terminal.rb` (el `.dmg` incluye binario universal arm64+x86_64 con icono `.icns`).
+
 ## Release manual (GitHub)
-1. Actualiza versión en `Cargo.toml` y `Formula/glyph-terminal.rb`
+1. Actualiza versión en `Cargo.toml`, `Formula/glyph-terminal.rb` y `Casks/glyph-terminal.rb`
 2. Crea tag y push:
 ```bash
-git tag v0.1.20261208141213
+git tag v0.1.20261208151913
 git push origin main --tags
 ```
 3. GitHub Actions generará paquetes y publicará el release + repo APT (gh-pages).
