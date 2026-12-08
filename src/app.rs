@@ -123,7 +123,7 @@ pub(crate) fn load_config() -> AppConfig {
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
-            "cursor_style" => cfg.cursor_style = v.trim().to_string(),
+            "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
             "window_width" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_width = v.clamp(400.0, 20_000.0); },
             "window_height" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_height = v.clamp(300.0, 20_000.0); },
             "window_maximized" => cfg.window_maximized = v.trim() == "true",
@@ -175,6 +175,26 @@ pub(crate) fn normalize_prompt_style(style: &str) -> String {
         s
     } else {
         "glyph".to_string()
+    }
+}
+
+/// Available cursor styles (config id; order = settings UI order).
+pub(crate) const CURSOR_STYLES: [&str; 3] = ["block", "bar", "underline"];
+
+pub(crate) fn cursor_style_label(style: &str) -> &'static str {
+    match style {
+        "bar" => "Barra",
+        "underline" => "Subrayado",
+        _ => "Bloque",
+    }
+}
+
+pub(crate) fn normalize_cursor_style(style: &str) -> String {
+    let s = style.trim().to_lowercase();
+    if CURSOR_STYLES.contains(&s.as_str()) {
+        s
+    } else {
+        "block".to_string()
     }
 }
 
@@ -2134,6 +2154,7 @@ impl GlyphApp {
         let overlays_open = self.show_settings || self.rename_open || self.color_open || self.split_open;
         let copy_on_select = self.copy_on_select;
         let cursor_style = self.cursor_style.clone();
+        let window_focused = ui.ctx().input(|i| i.focused);
         let theme = self.theme.clone();
         let font_id = FontId::monospace(self.font_size);
         let cell_w = self.cell_w;
@@ -2440,29 +2461,51 @@ impl GlyphApp {
                     "bar" => {
                         draw_block = false;
                         let w = (cell_w * 0.22).max(2.0);
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(cx, cy),
-                                egui::vec2(w, cell_h),
-                            ),
-                            1.0,
-                            cursor_rgba,
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(cx, cy),
+                            egui::vec2(w, cell_h),
                         );
+                        if window_focused {
+                            painter.rect_filled(rect, 1.0, cursor_rgba);
+                        } else {
+                            painter.rect_stroke(
+                                rect,
+                                1.0,
+                                Stroke::new(1.5, cursor_color),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                     "underline" => {
                         draw_block = false;
                         let h = (cell_h * 0.18).max(2.0);
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(cx, cy + cell_h - h),
-                                egui::vec2(cell_w, h),
-                            ),
-                            1.0,
-                            cursor_rgba,
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(cx, cy + cell_h - h),
+                            egui::vec2(cell_w, h),
                         );
+                        if window_focused {
+                            painter.rect_filled(rect, 1.0, cursor_rgba);
+                        } else {
+                            painter.rect_stroke(
+                                rect,
+                                1.0,
+                                Stroke::new(1.5, cursor_color),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                     _ => {
-                        painter.rect_filled(cursor_rect, 2.0, cursor_rgba);
+                        if window_focused {
+                            painter.rect_filled(cursor_rect, 2.0, cursor_rgba);
+                        } else {
+                            draw_block = false;
+                            painter.rect_stroke(
+                                cursor_rect,
+                                2.0,
+                                Stroke::new(1.5, cursor_color),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                 }
                 if draw_block {
@@ -3029,6 +3072,26 @@ impl GlyphApp {
                                     self.font_size = 14.0;
                                     self.save_settings();
                                     ctx.request_repaint();
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Cursor").color(text));
+                            ui.label(RichText::new("Estilo del cursor en el panel activo. Se vuelve hueco cuando la ventana pierde el foco.").color(muted));
+                            ui.horizontal(|ui| {
+                                for style in CURSOR_STYLES {
+                                    let selected = self.cursor_style == *style;
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            RichText::new(cursor_style_label(style)).color(if selected { accent } else { text }),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.cursor_style = style.to_string();
+                                        self.save_settings();
+                                    }
                                 }
                             });
                         });

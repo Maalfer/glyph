@@ -1,3 +1,8 @@
+// Hide the auxiliary console window in release builds (Windows GUI
+// subsystem); keep it in debug builds so env_logger output stays visible
+// while developing.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod icons;
 #[cfg(target_os = "macos")]
