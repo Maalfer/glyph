@@ -34,6 +34,10 @@ struct AppConfig {
     shell_command: String,
     copy_on_select: bool,
     cursor_style: String,
+    window_width: f32,
+    window_height: f32,
+    window_maximized: bool,
+    window_fullscreen: bool,
 }
 
 impl Default for AppConfig {
@@ -46,6 +50,10 @@ impl Default for AppConfig {
             shell_command: String::new(),
             copy_on_select: false,
             cursor_style: "block".to_string(),
+            window_width: 1100.0,
+            window_height: 720.0,
+            window_maximized: false,
+            window_fullscreen: false,
         }
     }
 }
@@ -112,6 +120,10 @@ fn load_config() -> AppConfig {
             "shell_command" => cfg.shell_command = v.trim().to_string(),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
             "cursor_style" => cfg.cursor_style = v.trim().to_string(),
+            "window_width" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_width = v.clamp(400.0, 20_000.0); },
+            "window_height" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_height = v.clamp(300.0, 20_000.0); },
+            "window_maximized" => cfg.window_maximized = v.trim() == "true",
+            "window_fullscreen" => cfg.window_fullscreen = v.trim() == "true",
             _ => {}
         }
     }
@@ -129,14 +141,18 @@ fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\n",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\n",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
         cfg.startup_dir,
         cfg.shell_command,
         cfg.copy_on_select,
-        cfg.cursor_style
+        cfg.cursor_style,
+        cfg.window_width.round() as i64,
+        cfg.window_height.round() as i64,
+        cfg.window_maximized,
+        cfg.window_fullscreen
     );
     let _ = std::fs::write(&path, content);
     #[cfg(unix)]
@@ -408,6 +424,11 @@ pub struct GlyphApp {
     dragging_window: bool,
     rounded_corners_applied: bool,
     drag_press_pos: Option<egui::Pos2>,
+    window_state_restored: bool,
+    saved_window: (f32, f32, bool, bool),
+    saved_window_at: std::time::Instant,
+    ctx: Option<egui::Context>,
+    dock_icon_frames: u32,
 }
 
 impl GlyphApp {
@@ -452,11 +473,67 @@ impl GlyphApp {
             dragging_window: false,
             rounded_corners_applied: false,
             drag_press_pos: None,
+            window_state_restored: false,
+            saved_window: (
+                cfg.window_width,
+                cfg.window_height,
+                cfg.window_maximized,
+                cfg.window_fullscreen,
+            ),
+            saved_window_at: std::time::Instant::now(),
+            ctx: Some(cc.egui_ctx.clone()),
+            dock_icon_frames: 0,
         }
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
         self.status_message = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    /// Restore the persisted window geometry/fullscreen state once, on the
+    /// first rendered frame (viewport commands need a live context).
+    fn restore_window_state(&mut self, ctx: &egui::Context) {
+        let (w, h, maximized, fullscreen) = self.saved_window;
+        if fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        } else if maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        } else if w >= 500.0 && h >= 300.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+        }
+    }
+
+    /// Persist window size / maximized / fullscreen when they change (at most
+    /// once per second, so a resize drag does not hammer the config file).
+    fn sync_window_state(&mut self, ctx: &egui::Context) {
+        let (maximized, fullscreen) = ctx
+            .input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+        let (mut w, mut h) = (self.saved_window.0, self.saved_window.1);
+        if !maximized && !fullscreen {
+            if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+                w = rect.width();
+                h = rect.height();
+            }
+        }
+        let state = (w, h, maximized, fullscreen);
+        if state == self.saved_window || self.saved_window_at.elapsed().as_secs() < 1 {
+            return;
+        }
+        save_config(&AppConfig {
+            font_size: self.font_size,
+            theme_name: self.theme.name.clone(),
+            max_scrollback: self.active_pane().term.max_scrollback,
+            startup_dir: self.startup_dir.clone(),
+            shell_command: self.shell_command.clone(),
+            copy_on_select: self.copy_on_select,
+            cursor_style: self.cursor_style.clone(),
+            window_width: state.0,
+            window_height: state.1,
+            window_maximized: state.2,
+            window_fullscreen: state.3,
+        });
+        self.saved_window = state;
+        self.saved_window_at = std::time::Instant::now();
     }
 
     fn active_tab(&self) -> &Tab {
@@ -591,6 +668,10 @@ impl GlyphApp {
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
             cursor_style: self.cursor_style.clone(),
+            window_width: self.saved_window.0,
+            window_height: self.saved_window.1,
+            window_maximized: self.saved_window.2,
+            window_fullscreen: self.saved_window.3,
         });
     }
 
@@ -2694,10 +2775,23 @@ impl eframe::App for GlyphApp {
             return;
         }
         #[cfg(target_os = "macos")]
-        if !self.rounded_corners_applied {
+        {
             // Best-effort window polish; retried until the native window
             // handle becomes available from the first rendered frame.
-            self.rounded_corners_applied = crate::macos_window::apply_rounded_corners(frame);
+            if !self.rounded_corners_applied {
+                self.rounded_corners_applied = crate::macos_window::apply_rounded_corners(frame);
+            }
+            // Re-assert the Dock icon during the first seconds: AppKit resets
+            // the application icon when the app activates, so the one set in
+            // main() can be replaced by the generic executable icon.
+            if self.dock_icon_frames < 120 {
+                self.dock_icon_frames += 1;
+                crate::macos_window::set_dock_icon();
+            }
+        }
+        if !self.window_state_restored {
+            self.window_state_restored = true;
+            self.restore_window_state(ctx);
         }
         self.handle_escapes(ctx);
         self.handle_global_shortcuts(ctx);
@@ -2709,8 +2803,17 @@ impl eframe::App for GlyphApp {
         self.render_modals(ctx);
         self.render_toast(ctx);
         self.handle_window_resize(ctx);
+        self.sync_window_state(ctx);
 
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Final flush so quitting right after a resize still remembers it.
+        let ctx = self.ctx.clone();
+        if let Some(ctx) = ctx {
+            self.sync_window_state(&ctx);
+        }
     }
 }
 
@@ -3992,11 +4095,16 @@ mod tests {
             shell_command: "/usr/bin/fish".to_string(),
             copy_on_select: true,
             cursor_style: "bar".to_string(),
+            window_width: 1024.0,
+            window_height: 640.0,
+            window_maximized: true,
+            window_fullscreen: false,
         };
         // write manually using same format
         let content = format!(
-            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\n",
-            cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style
+            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\n",
+            cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style,
+            cfg.window_width as i64, cfg.window_height as i64, cfg.window_maximized, cfg.window_fullscreen
         );
         std::fs::write(&path, content).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -4011,6 +4119,10 @@ mod tests {
                 "shell_command" => loaded.shell_command = v.trim().to_string(),
                 "copy_on_select" => loaded.copy_on_select = v.trim() == "true",
                 "cursor_style" => loaded.cursor_style = v.trim().to_string(),
+                "window_width" => loaded.window_width = v.trim().parse().unwrap(),
+                "window_height" => loaded.window_height = v.trim().parse().unwrap(),
+                "window_maximized" => loaded.window_maximized = v.trim() == "true",
+                "window_fullscreen" => loaded.window_fullscreen = v.trim() == "true",
                 _ => {}
             }
         }
@@ -4021,6 +4133,10 @@ mod tests {
         assert_eq!(loaded.shell_command, "/usr/bin/fish");
         assert!(loaded.copy_on_select);
         assert_eq!(loaded.cursor_style, "bar");
+        assert_eq!(loaded.window_width, 1024.0);
+        assert_eq!(loaded.window_height, 640.0);
+        assert!(loaded.window_maximized);
+        assert!(!loaded.window_fullscreen);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

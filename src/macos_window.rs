@@ -8,11 +8,35 @@
 //! native window, and the shadow follows the rounded shape.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSColor, NSView, NSWindow};
+use objc2_app_kit::{NSApplication, NSColor, NSImage, NSView, NSWindow};
+use objc2_foundation::{MainThreadMarker, NSData};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Corner radius of native macOS windows (Big Sur and later).
 const CORNER_RADIUS: f64 = 10.0;
+
+/// Give the running process the app logo as its Dock icon.
+///
+/// Launching the bare binary (brew formula, `cargo run`) has no .app bundle,
+/// so macOS shows the generic executable icon. Setting the application icon
+/// image fixes the Dock, the Cmd+Tab switcher and mission control.
+pub fn set_dock_icon() {
+    let bytes: &[u8] = include_bytes!("../assets/logo.png");
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    unsafe {
+        let data = NSData::dataWithBytes_length(
+            bytes.as_ptr() as *mut core::ffi::c_void,
+            bytes.len(),
+        );
+        if let Some(image) =
+            NSImage::initWithDataIgnoringOrientation(mtm.alloc(), &data)
+        {
+            NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
+        }
+    }
+}
 
 /// Attempt to round the corners of the main window.
 ///

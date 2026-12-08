@@ -56,6 +56,9 @@ fn main() -> Result<()> {
     let cols: u16 = 120;
     let rows: u16 = 32;
 
+    #[cfg(target_os = "macos")]
+    crate::macos_window::set_dock_icon();
+
     let (shell, cwd) = app::initial_spawn_params();
     let pty = PtyHandle::spawn(shell, cwd, cols, rows)?;
 
