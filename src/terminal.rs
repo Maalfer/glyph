@@ -790,6 +790,43 @@ impl Terminal {
         self.cursor.clone()
     }
 
+    /// Zero-clone variant of `visible_lines` for the hot render path.
+    /// `None` means a blank row (nothing to paint). Avoids copying the whole
+    /// visible grid every frame.
+    pub fn visible_lines_ref(&self) -> Vec<(Option<&[Cell]>, bool)> {
+        let (active_screen, active_cursor_row) = if self.sync_active() {
+            if let Some((ref snap, ref cur, _, _)) = self.sync_snapshot {
+                (&snap[..], cur.row)
+            } else {
+                (&self.screen[..], self.cursor.row)
+            }
+        } else {
+            (&self.screen[..], self.cursor.row)
+        };
+
+        let mut out = Vec::with_capacity(self.rows);
+        let total_scrollback = self.scrollback.len();
+        for i in 0..self.rows {
+            let line: Option<&[Cell]> = if self.scroll_offset > 0 {
+                let global = (total_scrollback + i) as isize - self.scroll_offset as isize;
+                if global < 0 {
+                    None
+                } else if (global as usize) < total_scrollback {
+                    Some(self.scrollback[global as usize].as_slice())
+                } else {
+                    active_screen
+                        .get((global as usize) - total_scrollback)
+                        .map(|l| l.as_slice())
+                }
+            } else {
+                active_screen.get(i).map(|l| l.as_slice())
+            };
+            let is_cursor = self.scroll_offset == 0 && i == active_cursor_row;
+            out.push((line, is_cursor));
+        }
+        out
+    }
+
     pub fn visible_lines(&self) -> Vec<(Vec<Cell>, bool)> {
         let (active_screen, active_cursor_row) = if self.sync_active() {
             if let Some((ref snap, ref cur, _, _)) = self.sync_snapshot {

@@ -1,7 +1,7 @@
 use crate::icons::{self, Icon};
 use crate::pty::PtyHandle;
 use crate::session;
-use crate::terminal::{MouseMode, Terminal, Theme};
+use crate::terminal::{Cell, MouseMode, Terminal, Theme};
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke,
     TextEdit,
@@ -1520,11 +1520,13 @@ impl GlyphApp {
                     let _ = tab.pty.resize(cols as u16, rows as u16);
                 }
 
-                let lines = self.active_tab().term.visible_lines();
+                let lines = self.active_tab().term.visible_lines_ref();
                 let font_id = FontId::monospace(self.font_size);
                 let muted_suggestion = to_color32(self.theme.panel);
 
-                for (row_idx, (line, is_cursor_line)) in lines.iter().enumerate() {
+                for (row_idx, (line_opt, is_cursor_line)) in lines.iter().enumerate() {
+                    let empty_row: Vec<Cell> = Vec::new();
+                    let line: &[Cell] = line_opt.map(|l| &l[..]).unwrap_or(&empty_row);
                     let y = origin.y + row_idx as f32 * self.cell_h;
 
                     let mut col = 0usize;
@@ -1576,27 +1578,50 @@ impl GlyphApp {
                         }
                     }
 
+                    // Text pass: batch consecutive same-style cells into one
+                    // galley (huge win vs one layout per char).
+                    let default_fg = self.theme.fg;
                     let mut col = 0usize;
-                    while col < line.len() {
+                    let line_len = line.len();
+                    while col < line_len {
                         let cell = &line[col];
-                        if cell.c != ' ' {
-                            let color = to_color32(cell.effective_fg());
-                            let mut job = egui::text::LayoutJob::default();
-                            let mut fmt = egui::TextFormat::default();
-                            fmt.font_id = font_id.clone();
-                            fmt.color = color;
-                            fmt.italics = cell.italic;
-                            fmt.underline = if cell.underline {
-                                Stroke::new(1.0_f32, color)
-                            } else {
-                                Stroke::NONE
-                            };
-                            job.append(&cell.c.to_string(), 0.0, fmt);
-                            let galley = painter.layout_job(job);
-                            let x = origin.x + col as f32 * self.cell_w;
-                            painter.galley(egui::pos2(x, y), galley, color);
+                        // Default-styled spaces are invisible: skip cheaply.
+                        if cell.c == ' '
+                            && cell.effective_fg() == default_fg
+                            && !cell.italic
+                            && !cell.underline
+                        {
+                            col += 1;
+                            continue;
                         }
+                        let color = to_color32(cell.effective_fg());
+                        let mut fmt = egui::TextFormat::default();
+                        fmt.font_id = font_id.clone();
+                        fmt.color = color;
+                        fmt.italics = cell.italic;
+                        fmt.underline = if cell.underline {
+                            Stroke::new(1.0_f32, color)
+                        } else {
+                            Stroke::NONE
+                        };
+                        let fg = cell.effective_fg();
+                        let (ital, und) = (cell.italic, cell.underline);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&cell.c.to_string(), 0.0, fmt.clone());
+                        let start = col;
                         col += 1;
+                        while col < line_len {
+                            let c = &line[col];
+                            if c.effective_fg() == fg && c.italic == ital && c.underline == und {
+                                job.append(&c.c.to_string(), 0.0, fmt.clone());
+                                col += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let galley = painter.layout_job(job);
+                        let x = origin.x + start as f32 * self.cell_w;
+                        painter.galley(egui::pos2(x, y), galley, color);
                     }
 
                     if *is_cursor_line
