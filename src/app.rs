@@ -152,7 +152,7 @@ pub struct GlyphApp {
 
 impl GlyphApp {
     pub fn new(cc: &eframe::CreationContext<'_>, pty: PtyHandle, cols: usize, rows: usize) -> Self {
-        let theme = Theme::warp();
+        let theme = Theme::dracula();
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, &theme);
         let mut first = Tab::new(pty, cols, rows, &theme, 0);
@@ -626,6 +626,7 @@ impl GlyphApp {
                     .inner_margin(egui::Margin::symmetric(14, 9)),
             )
             .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
                 ui.horizontal(|ui| {
                     let mut switch_to: Option<usize> = None;
                     let mut close_idx: Option<usize> = None;
@@ -656,8 +657,7 @@ impl GlyphApp {
                                 let icon_slot = 20.0;
                                 let icon_area = icon_slot + 6.0; // only close button
                                 let pad_x = 14.0;
-                                let width =
-                                    pad_x + galley.size().x + icon_area + 8.0;
+                                let width = pad_x + galley.size().x + icon_area + 8.0;
                                 let height = 34.0;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
@@ -812,6 +812,39 @@ impl GlyphApp {
                                 new_tab_clicked = true;
                             }
                         });
+
+                    // Active tab title, centered in the bar
+                    {
+                        let title = self.tabs[self.active].display_title();
+                        let font_id = FontId::monospace(12.5);
+                        let max_w = (panel_rect.width() * 0.45).max(80.0);
+                        let mut text = title;
+                        let mut g =
+                            ui.painter()
+                                .layout_no_wrap(text.clone(), font_id.clone(), MUTED);
+                        if g.size().x > max_w {
+                            let mut t: String = text.chars().take(28).collect();
+                            loop {
+                                t.pop();
+                                let cand = format!("{t}…");
+                                g = ui.painter().layout_no_wrap(
+                                    cand.clone(),
+                                    font_id.clone(),
+                                    MUTED,
+                                );
+                                if g.size().x <= max_w || t.is_empty() {
+                                    text = cand;
+                                    break;
+                                }
+                            }
+                        }
+                        let galley = ui.painter().layout_no_wrap(text, font_id, MUTED);
+                        let pos = egui::pos2(
+                            panel_rect.center().x - galley.size().x * 0.5,
+                            panel_rect.center().y - galley.size().y * 0.5,
+                        );
+                        ui.painter().galley(pos, galley, MUTED);
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Window controls (integrated)
