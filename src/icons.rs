@@ -10,6 +10,7 @@ pub enum Icon {
     Gear,
     Sliders,
     Help,
+    Split,
 }
 
 /// Paints a vector icon centered inside `rect`, scaled to fit.
@@ -110,6 +111,21 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
                     stroke,
                 );
             }
+        }
+        Icon::Split => {
+            // Squares side by side with a divider (split panes)
+            let w = 5.5 * s;
+            let h = 11.0 * s;
+            let r1 = Rect::from_center_size(
+                center + vec2(-3.25, 0.0) * s,
+                egui::vec2(w, h),
+            );
+            let r2 = Rect::from_center_size(
+                center + vec2(3.25, 0.0) * s,
+                egui::vec2(w, h),
+            );
+            painter.rect_stroke(r1, 2.0, stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(r2, 2.0, stroke, egui::StrokeKind::Inside);
         }
         Icon::Help => {
             painter.circle_stroke(center, 6.5 * s, stroke);

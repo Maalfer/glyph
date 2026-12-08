@@ -152,53 +152,114 @@ struct CellPos {
     col: usize,
 }
 
-struct Tab {
+#[derive(Default)]
+struct PaneOut {
+    focus: bool,
+    copy_text: Option<String>,
+    status: Option<String>,
+    close: bool,
+}
+
+/// A single terminal pane (its own PTY + state) inside a tab.
+struct Pane {
+    id: usize,
     term: Terminal,
     pty: PtyHandle,
-    title: String,
-    custom_title: Option<String>,
-    color: Option<Color32>,
-    last_cols: usize,
-    last_rows: usize,
     line: String,
     history: VecDeque<String>,
     suggestion: Option<String>,
     sel_start: Option<CellPos>,
     sel_end: Option<CellPos>,
-    selecting: bool,
     sensitive_input: bool,
     last_mouse_cell: Option<(usize, usize)>,
+    last_cols: usize,
+    last_rows: usize,
 }
 
-impl Tab {
-    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize) -> Self {
+/// Binary layout tree of panes inside a tab (tmux-like splits).
+enum PaneNode {
+    Leaf(usize),
+    Split {
+        /// true = divider is vertical (panes side by side)
+        vertical: bool,
+        ratio: f32,
+        first: Box<PaneNode>,
+        second: Box<PaneNode>,
+    },
+}
+
+impl PaneNode {
+    fn split_leaf(node: &mut PaneNode, id: usize, new_id: usize, vertical: bool) -> bool {
+        match node {
+            PaneNode::Leaf(x) if *x == id => {
+                *node = PaneNode::Split {
+                    vertical,
+                    ratio: 0.5,
+                    first: Box::new(PaneNode::Leaf(id)),
+                    second: Box::new(PaneNode::Leaf(new_id)),
+                };
+                true
+            }
+            PaneNode::Leaf(_) => false,
+            PaneNode::Split { first, second, .. } => {
+                Self::split_leaf(first, id, new_id, vertical)
+                    || Self::split_leaf(second, id, new_id, vertical)
+            }
+        }
+    }
+
+    fn prune(node: PaneNode, id: usize) -> Option<PaneNode> {
+        match node {
+            PaneNode::Leaf(x) => (x != id).then_some(node),
+            PaneNode::Split {
+                vertical,
+                ratio,
+                first,
+                second,
+            } => match (Self::prune(*first, id), Self::prune(*second, id)) {
+                (Some(f), Some(s)) => Some(PaneNode::Split {
+                    vertical,
+                    ratio,
+                    first: Box::new(f),
+                    second: Box::new(s),
+                }),
+                (Some(f), None) => Some(f),
+                (None, Some(s)) => Some(s),
+                (None, None) => None,
+            },
+        }
+    }
+}
+
+struct Tab {
+    panes: Vec<Pane>,
+    root: PaneNode,
+    active_pane_id: usize,
+    next_pane_id: usize,
+    title: String,
+    custom_title: Option<String>,
+    color: Option<Color32>,
+}
+
+impl Pane {
+    fn new(id: usize, pty: PtyHandle, cols: usize, rows: usize, theme: &Theme) -> Self {
         let mut term = Terminal::new(cols, rows);
         term.apply_theme(theme);
         Self {
+            id,
             term,
             pty,
-            title: format!("Shell {}", index + 1),
-            custom_title: None,
-            color: None,
-            last_cols: cols,
-            last_rows: rows,
             line: String::new(),
             history: VecDeque::new(),
             suggestion: None,
             sel_start: None,
             sel_end: None,
-            selecting: false,
             sensitive_input: false,
             last_mouse_cell: None,
+            last_cols: cols,
+            last_rows: rows,
         }
     }
-
-    fn display_title(&self) -> String {
-        self.custom_title
-            .clone()
-            .unwrap_or_else(|| self.title.clone())
-    }
-
     fn push_input(&mut self, text: &str) {
         if self.sensitive_input {
             // Never store passwords / sensitive input
@@ -275,6 +336,52 @@ impl Tab {
     }
 }
 
+impl Tab {
+    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize) -> Self {
+        let pane = Pane::new(0, pty, cols, rows, theme);
+        Self {
+            panes: vec![pane],
+            root: PaneNode::Leaf(0),
+            active_pane_id: 0,
+            next_pane_id: 1,
+            title: format!("Shell {}", index + 1),
+            custom_title: None,
+            color: None,
+        }
+    }
+
+    fn active_pane(&self) -> &Pane {
+        let id = self.active_pane_id;
+        self.panes.iter().find(|p| p.id == id).unwrap_or(&self.panes[0])
+    }
+
+    fn active_pane_mut(&mut self) -> &mut Pane {
+        let id = self.active_pane_id;
+        let idx = self.panes.iter().position(|p| p.id == id).unwrap_or(0);
+        &mut self.panes[idx]
+    }
+
+    fn pane_mut(&mut self, id: usize) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|p| p.id == id)
+    }
+
+    fn remove_pane(&mut self, id: usize) {
+        if let Some(new_root) = PaneNode::prune(std::mem::replace(&mut self.root, PaneNode::Leaf(0)), id) {
+            self.root = new_root;
+        }
+        self.panes.retain(|p| p.id != id);
+        if !self.panes.iter().any(|p| p.id == self.active_pane_id) {
+            self.active_pane_id = self.panes[0].id;
+        }
+    }
+
+    fn display_title(&self) -> String {
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| self.title.clone())
+    }
+}
+
 pub struct GlyphApp {
     tabs: Vec<Tab>,
     active: usize,
@@ -295,6 +402,7 @@ pub struct GlyphApp {
     rename_open: bool,
     rename_text: String,
     color_open: bool,
+    split_open: bool,
     custom_color: String,
     last_viewport_title: String,
     dragging_window: bool,
@@ -308,8 +416,8 @@ impl GlyphApp {
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, &theme);
         let mut first = Tab::new(pty, cols, rows, &theme, 0);
-        first.term.max_scrollback = cfg.max_scrollback;
-        if let Some(cwd) = first.pty.cwd() {
+        first.panes[0].term.max_scrollback = cfg.max_scrollback;
+        if let Some(cwd) = first.panes[0].pty.cwd() {
             let n = short_cwd_name(&cwd);
             if !n.is_empty() {
                 first.title = n;
@@ -336,6 +444,7 @@ impl GlyphApp {
             rename_open: false,
             rename_text: String::new(),
             color_open: false,
+            split_open: false,
             custom_color: String::new(),
             last_viewport_title: String::new(),
             dragging_window: false,
@@ -354,9 +463,64 @@ impl GlyphApp {
         &mut self.tabs[self.active]
     }
 
+    fn active_pane(&self) -> &Pane {
+        self.tabs[self.active].active_pane()
+    }
+
+    fn active_pane_mut(&mut self) -> &mut Pane {
+        self.tabs[self.active].active_pane_mut()
+    }
+
+    fn split_active_pane(&mut self, vertical: bool) {
+        // Inherit cwd from the current pane (tmux-like) and halve its size
+        let (cols, rows, cwd) = {
+            let pane = self.active_pane();
+            let mut c = pane.last_cols.max(20);
+            let mut r = pane.last_rows.max(4);
+            if vertical {
+                c = (c / 2).max(20);
+            } else {
+                r = (r / 2).max(4);
+            }
+            (c, r, pane.pty.cwd())
+        };
+        let shell = if self.shell_command.trim().is_empty() {
+            None
+        } else {
+            Some(self.shell_command.trim().to_string())
+        };
+        let cwd = if cwd.is_some() { cwd } else if self.startup_dir.trim().is_empty() { None } else { Some(self.startup_dir.trim().to_string()) };
+        match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
+            Ok(pty) => {
+                let theme = self.theme.clone();
+                let new_id = {
+                    let tab = &mut self.tabs[self.active];
+                    let id = tab.next_pane_id;
+                    tab.next_pane_id += 1;
+                    PaneNode::split_leaf(&mut tab.root, tab.active_pane_id, id, vertical);
+                    id
+                };
+                self.tabs[self.active].panes.push(Pane::new(new_id, pty, cols, rows, &theme));
+                self.tabs[self.active].active_pane_id = new_id;
+                self.set_status(if vertical { "Panel dividido (columnas)" } else { "Panel dividido (filas)" });
+            }
+            Err(e) => self.set_status(format!("No se pudo dividir: {e}")),
+        }
+    }
+
+    fn close_active_pane(&mut self) {
+        if self.tabs[self.active].panes.len() <= 1 {
+            self.close_tab();
+            return;
+        }
+        let id = self.tabs[self.active].active_pane_id;
+        self.tabs[self.active].remove_pane(id);
+        self.set_status("Panel cerrado".to_string());
+    }
+
     fn new_tab(&mut self) {
-        let cols = self.active_tab().last_cols.max(20);
-        let rows = self.active_tab().last_rows.max(8);
+        let cols = self.active_pane().last_cols.max(20);
+        let rows = self.active_pane().last_rows.max(8);
         let shell = if self.shell_command.trim().is_empty() {
             None
         } else {
@@ -371,7 +535,7 @@ impl GlyphApp {
             Ok(pty) => {
                 let index = self.tabs.len();
                 let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
-                tab.term.max_scrollback = self.active_tab().term.max_scrollback;
+                tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.refresh_tab_titles();
@@ -386,8 +550,8 @@ impl GlyphApp {
             if tab.custom_title.is_some() {
                 continue;
             }
-            let cwd = tab.pty.cwd();
-            let fallback = tab.term.title.clone();
+            let cwd = tab.active_pane().pty.cwd();
+            let fallback = tab.active_pane().term.title.clone();
             let default_name = cwd
                 .as_deref()
                 .map(short_cwd_name)
@@ -418,7 +582,7 @@ impl GlyphApp {
         save_config(&AppConfig {
             font_size: self.font_size,
             theme_name: self.theme.name.clone(),
-            max_scrollback: self.active_tab().term.max_scrollback,
+            max_scrollback: self.active_pane().term.max_scrollback,
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
@@ -429,7 +593,9 @@ impl GlyphApp {
     fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
         self.theme = theme.clone();
         for tab in self.tabs.iter_mut() {
-            tab.term.apply_theme(&theme);
+            for pane in tab.panes.iter_mut() {
+                pane.term.apply_theme(&theme);
+            }
         }
         setup_style(ctx, &theme);
         self.set_status(format!("Tema aplicado: {}", theme.name));
@@ -438,37 +604,42 @@ impl GlyphApp {
 
     fn drain_ptys(&mut self) -> bool {
         let mut dead = Vec::new();
+        let mut dead_panes: Vec<usize> = Vec::new();
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
-            let mut disconnected = false;
-            loop {
-                match tab.pty.rx.try_recv() {
-                    Ok(chunk) => {
-                        let lower = String::from_utf8_lossy(&chunk).to_lowercase();
-                        let looks_like_password_prompt =
-                            (lower.contains("password") && (lower.contains(":") || lower.contains("for ")))
-                            || (lower.contains("contraseña") && lower.contains(":"))
-                            || (lower.contains("passphrase") && (lower.contains(":") || lower.contains("for ")))
-                            || lower.contains("authentication token")
-                            || lower.contains("[sudo]");
-                        if looks_like_password_prompt {
-                            tab.sensitive_input = true;
-                            tab.suggestion = None;
-                            tab.line.clear();
+            for pane in tab.panes.iter_mut() {
+                let mut disconnected = false;
+                loop {
+                    match pane.pty.rx.try_recv() {
+                        Ok(chunk) => {
+                            if pane.term.alt_screen.is_none()
+                                && chunk.len() <= 8192
+                                && looks_like_password_prompt(&chunk)
+                            {
+                                pane.sensitive_input = true;
+                                pane.suggestion = None;
+                                pane.line.clear();
+                            }
+                            pane.term.advance_bytes(&chunk);
                         }
-                        tab.term.advance_bytes(&chunk);
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
                     }
                 }
+                let responses = std::mem::take(&mut pane.term.responses);
+                for r in responses {
+                    let _ = pane.pty.write(&r);
+                }
+                if disconnected {
+                    dead_panes.push(pane.id);
+                }
             }
-            let responses = std::mem::take(&mut tab.term.responses);
-            for r in responses {
-                let _ = tab.pty.write(&r);
+            for id in dead_panes.drain(..) {
+                tab.remove_pane(id);
             }
-            if disconnected {
+            if tab.panes.is_empty() {
                 dead.push(idx);
             }
         }
@@ -490,10 +661,10 @@ impl GlyphApp {
             } else {
                 self.active -= dead_before_active;
             }
-            self.set_status("Una pestaña terminó su proceso".to_string());
+            self.set_status("Un proceso de pestaña/panel terminó".to_string());
         }
         self.refresh_tab_titles();
-        self.active_tab_mut().update_suggestion();
+        self.active_pane_mut().update_suggestion();
         true
     }
 
@@ -505,6 +676,8 @@ impl GlyphApp {
             self.rename_open = false;
         } else if self.color_open {
             self.color_open = false;
+        } else if self.split_open {
+            self.split_open = false;
         } else if self.show_settings {
             self.show_settings = false;
         }
@@ -583,7 +756,7 @@ impl GlyphApp {
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         let input = ctx.input(|i| i.clone());
-        if self.show_settings || self.rename_open || self.color_open {
+        if self.show_settings || self.rename_open || self.color_open || self.split_open {
             return;
         }
         let ctrl = input.modifiers.ctrl;
@@ -595,6 +768,9 @@ impl GlyphApp {
         }
         if ctrl && shift && input.key_pressed(Key::W) {
             self.close_tab();
+        }
+        if ctrl && shift && input.key_pressed(Key::D) {
+            self.split_open = true;
         }
         if ctrl && input.key_pressed(Key::Tab) {
             if self.tabs.len() > 1 {
@@ -650,7 +826,7 @@ impl GlyphApp {
     /// Shortcuts owned by the app chrome — never forwarded to the PTY.
     fn is_app_shortcut(key: Key, m: egui::Modifiers) -> bool {
         if m.ctrl && m.shift {
-            return matches!(key, Key::T | Key::W | Key::R | Key::Tab);
+            return matches!(key, Key::T | Key::W | Key::R | Key::D | Key::Tab);
         }
         if m.ctrl && !m.alt {
             return matches!(
@@ -676,21 +852,21 @@ impl GlyphApp {
     }
 
     fn send_text(&mut self, text: &str) {
-        let tab = self.active_tab_mut();
-        tab.term.scroll_view_to_bottom();
-        if tab.term.bracketed_paste && text.contains('\n') {
+        let pane = self.active_pane_mut();
+        pane.term.scroll_view_to_bottom();
+        if pane.term.bracketed_paste && text.contains('\n') {
             let mut buf = Vec::new();
             buf.extend_from_slice(b"\x1b[200~");
             buf.extend_from_slice(text.as_bytes());
             buf.extend_from_slice(b"\x1b[201~");
-            let _ = tab.pty.write(&buf);
+            let _ = pane.pty.write(&buf);
         } else {
-            let _ = tab.pty.write(text.as_bytes());
+            let _ = pane.pty.write(text.as_bytes());
         }
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.show_settings || self.rename_open || self.color_open {
+        if self.show_settings || self.rename_open || self.color_open || self.split_open {
             return;
         }
 
@@ -700,7 +876,7 @@ impl GlyphApp {
         let mut copy_event = false;
         // Full-screen apps (nano, vim, less, htop...) own the input:
         // forward everything, no local history/completion features.
-        let in_alt_screen = self.active_tab().term.alt_screen.is_some();
+        let in_alt_screen = self.active_pane().term.alt_screen.is_some();
 
         for ev in events {
             match ev {
@@ -711,7 +887,7 @@ impl GlyphApp {
                     if t.len() == 1 && t.as_bytes()[0] < 0x20 {
                         continue;
                     }
-                    if self.active_tab().term.bracketed_paste && t.contains('\n') {
+                    if self.active_pane().term.bracketed_paste && t.contains('\n') {
                         self.send_text(&t);
                     } else {
                         text_to_send.push_str(&t);
@@ -733,9 +909,8 @@ impl GlyphApp {
                         continue;
                     }
                     if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !in_alt_screen {
-                        if self.active_tab().suggestion.is_some() {
-                            let tab = self.active_tab_mut();
-                            tab.complete_suggestion();
+                        if self.active_pane().suggestion.is_some() {
+                            self.active_pane_mut().complete_suggestion();
                             continue;
                         }
                     }
@@ -743,9 +918,9 @@ impl GlyphApp {
                         && !in_alt_screen
                         && !modifiers.ctrl
                         && !modifiers.alt
-                        && self.active_tab().line.trim().is_empty()
+                        && self.active_pane().line.trim().is_empty()
                     {
-                        if self.active_tab_mut().accept_history(true) {
+                        if self.active_pane_mut().accept_history(true) {
                             continue;
                         }
                     }
@@ -753,9 +928,9 @@ impl GlyphApp {
                         && !in_alt_screen
                         && !modifiers.ctrl
                         && !modifiers.alt
-                        && self.active_tab().line.trim().is_empty()
+                        && self.active_pane().line.trim().is_empty()
                     {
-                        if self.active_tab_mut().accept_history(false) {
+                        if self.active_pane_mut().accept_history(false) {
                             continue;
                         }
                     }
@@ -792,7 +967,7 @@ impl GlyphApp {
                     );
                     if is_ctrl_combo || is_alt_combo || is_special {
                         if let Some(bytes) =
-                            key_to_bytes(key, modifiers, self.active_tab().term.application_cursor)
+                            key_to_bytes(key, modifiers, self.active_pane().term.application_cursor)
                         {
                             let s = String::from_utf8_lossy(&bytes).to_string();
                             text_to_send.push_str(&s);
@@ -815,10 +990,10 @@ impl GlyphApp {
         // Ctrl+V -> ^V, Ctrl+Shift+V / Shift+Insert -> paste clipboard.
         let (ctrl_held, shift_held) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         if copy_event && shift_held {
-            let tab = self.active_tab();
-            let text = match (tab.sel_start, tab.sel_end) {
-                (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
-                _ => screen_to_text(&tab.term),
+            let pane = self.active_pane();
+            let text = match (pane.sel_start, pane.sel_end) {
+                (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
+                _ => screen_to_text(&pane.term),
             };
             ctx.copy_text(text);
             self.set_status("Contenido copiado".to_string());
@@ -834,55 +1009,55 @@ impl GlyphApp {
                 // Plain Ctrl+V must reach the app as ^V (nano: page down)
                 self.send_text("\u{16}");
             } else {
-                let tab = self.active_tab_mut();
-                tab.sel_start = None;
-                tab.sel_end = None;
+                let pane = self.active_pane_mut();
+                pane.sel_start = None;
+                pane.sel_end = None;
                 self.send_text(&text);
             }
         }
 
         if !text_to_send.is_empty() {
             {
-                let tab = self.active_tab_mut();
-                tab.sel_start = None;
-                tab.sel_end = None;
+                let pane = self.active_pane_mut();
+                pane.sel_start = None;
+                pane.sel_end = None;
                 if text_to_send.contains('\u{03}') || text_to_send.contains('\u{04}') {
-                    tab.sensitive_input = false;
+                    pane.sensitive_input = false;
                 }
                 if text_to_send.contains('\u{03}') {
-                    tab.line.clear();
-                    tab.suggestion = None;
+                    pane.line.clear();
+                    pane.suggestion = None;
                 }
             }
-            if self.active_tab().term.alt_screen.is_some() {
+            if self.active_pane().term.alt_screen.is_some() {
                 // Full-screen app owns the input: no local line tracking
-                let tab = self.active_tab_mut();
-                if !tab.line.is_empty() {
-                    tab.line.clear();
+                let pane = self.active_pane_mut();
+                if !pane.line.is_empty() {
+                    pane.line.clear();
                 }
-                tab.suggestion = None;
+                pane.suggestion = None;
             } else {
                 if text_to_send.contains('\r') || text_to_send == "\r" {
-                    let line = self.active_tab().line.clone();
+                    let line = self.active_pane().line.clone();
                     if !line.trim().is_empty() {
-                        self.active_tab_mut().push_input(&line);
+                        self.active_pane_mut().push_input(&line);
                     }
-                    self.active_tab_mut().line.clear();
-                    self.active_tab_mut().suggestion = None;
+                    self.active_pane_mut().line.clear();
+                    self.active_pane_mut().suggestion = None;
                 }
                 if text_to_send.contains('\u{7f}') {
-                    let mut line = self.active_tab().line.clone();
+                    let mut line = self.active_pane().line.clone();
                     line.pop();
-                    self.active_tab_mut().line = line;
-                    self.active_tab_mut().update_suggestion();
+                    self.active_pane_mut().line = line;
+                    self.active_pane_mut().update_suggestion();
                 }
                 for ch in text_to_send.chars() {
                     if !ch.is_control() {
-                        self.active_tab_mut().line.push(ch);
+                        self.active_pane_mut().line.push(ch);
                     }
                 }
                 if !text_to_send.contains('\r') {
-                    self.active_tab_mut().update_suggestion();
+                    self.active_pane_mut().update_suggestion();
                 }
             }
             self.send_text(&text_to_send);
@@ -910,6 +1085,10 @@ impl GlyphApp {
                     let mut rename_idx: Option<usize> = None;
                     let mut color_idx: Option<usize> = None;
                     let mut uncolor_idx: Option<usize> = None;
+                    let mut menu_split_cols = false;
+                    let mut menu_split_rows = false;
+                    let mut split_cols = false;
+                    let mut split_rows = false;
                     let mut new_tab_clicked = false;
 
                     egui::ScrollArea::horizontal()
@@ -1035,6 +1214,16 @@ impl GlyphApp {
                                         menu_rename = true;
                                         ui.close_menu();
                                     }
+                                    ui.separator();
+                                    if ui.button("Dividir lado a lado").clicked() {
+                                        menu_split_cols = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Dividir arriba y abajo").clicked() {
+                                        menu_split_rows = true;
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
                                     if ui.button("Cambiar color").clicked() {
                                         menu_color = true;
                                         ui.close_menu();
@@ -1057,6 +1246,12 @@ impl GlyphApp {
                                 }
                                 if menu_uncolor {
                                     uncolor_idx = Some(i);
+                                }
+                                if menu_split_cols {
+                                    split_cols = true;
+                                }
+                                if menu_split_rows {
+                                    split_rows = true;
                                 }
                                 if menu_close {
                                     close_idx = Some(i);
@@ -1149,6 +1344,12 @@ impl GlyphApp {
                         }
                     });
 
+                    if split_cols {
+                        self.split_active_pane(true);
+                    }
+                    if split_rows {
+                        self.split_active_pane(false);
+                    }
                     if new_tab_clicked {
                         self.new_tab();
                     }
@@ -1222,11 +1423,6 @@ impl GlyphApp {
             )
             .show(ctx, |ui| {
                 self.measure_cell(ui);
-                let avail = ui.available_size();
-                let cell_pad = 6.0_f32;
-                // Use round instead of floor to reduce slack on right/bottom
-                let cols = ((avail.x / self.cell_w).round() as usize).max(10);
-                let rows = ((avail.y / self.cell_h).round() as usize).max(4);
 
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
@@ -1238,474 +1434,560 @@ impl GlyphApp {
                     ui.ctx().request_repaint();
                 }
 
-                let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
-                // Center the cell grid within the full area, then apply text padding
-                // to the origin only (not to the grid size calculation).
-                let grid_w = cols as f32 * self.cell_w;
-                let grid_h = rows as f32 * self.cell_h;
-                let slack_x = ((avail.x - grid_w) * 0.5).max(0.0);
-                let slack_y = ((avail.y - grid_h) * 0.5).max(0.0);
-                let origin = response.rect.min + egui::vec2(slack_x + cell_pad, slack_y + cell_pad);
+                let (response, painter) =
+                    ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+                let area = response.rect;
                 let bg = to_color32(self.theme.bg);
-                painter.rect_filled(response.rect, 0.0, bg);
+                painter.rect_filled(area, 0.0, bg);
 
-                // Wheel: app mouse reporting > alternate scroll > local scrollback
-                if !ctrl && scroll_delta != 0.0 {
-                    let lines = ((scroll_delta.abs() / self.cell_h).ceil() as usize).max(1).min(3);
-                    let mouse_reporting = self.active_tab().term.mouse_mode != MouseMode::None;
-                    let in_alt = self.active_tab().term.alt_screen.is_some();
-                    if mouse_reporting {
-                        let (mode, enc) = {
-                            let t = self.active_tab();
-                            (t.term.mouse_mode, t.term.mouse_encoding)
-                        };
-                        let cols = self.active_tab().term.cols;
-                        let rows = self.active_tab().term.rows;
-                        let cell = ui
-                            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
-                            .map(|p| pos_to_cell(p, origin, self.cell_w, self.cell_h, cols, rows))
-                            .unwrap_or(CellPos { row: 0, col: 0 });
-                        let (col, row) = (cell.col, cell.row);
-                        let mods = ui.input(|i| i.modifiers);
-                        let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
-                        let tab = self.active_tab_mut();
-                        for _ in 0..lines {
-                            if let Some(b) =
-                                session::encode_mouse_event(mode, enc, button, col, row, true, false, mods)
-                            {
-                                let _ = tab.pty.write(&b);
-                            }
-                            if let Some(b) =
-                                session::encode_mouse_event(mode, enc, button, col, row, false, false, mods)
-                            {
-                                let _ = tab.pty.write(&b);
-                            }
-                        }
-                    } else if in_alt {
-                        // Alternate scroll: en pantalla alterna la rueda mueve la app
-                        let seq: &[u8] = if scroll_delta > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
-                        let tab = self.active_tab_mut();
-                        for _ in 0..lines {
-                            let _ = tab.pty.write(seq);
-                        }
-                    } else if scroll_delta > 0.0 {
-                        let tab = self.active_tab_mut();
-                        tab.term.scroll_view_up(lines * 3);
-                        tab.sel_start = None;
-                        tab.sel_end = None;
-                    } else {
-                        let tab = self.active_tab_mut();
-                        tab.term.scroll_view_down(lines * 3);
-                        tab.sel_start = None;
-                        tab.sel_end = None;
+                let border_dim =
+                    blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.92);
+                let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+                let accent = to_color32(self.theme.accent);
+
+                // 1) Layout del árbol de paneles + divisores arrastrables
+                let mut pane_rects: Vec<(usize, egui::Rect)> = Vec::new();
+                {
+                    let tab = &mut self.tabs[self.active];
+                    layout_interact(
+                        ui,
+                        &painter,
+                        &mut tab.root,
+                        area,
+                        self.active,
+                        0,
+                        &mut pane_rects,
+                        accent,
+                        border,
+                        border_dim,
+                    );
+                }
+
+                // 2) Render de cada panel
+                let mut focus_req: Option<usize> = None;
+                let mut copy_text: Option<String> = None;
+                let mut close_pane: Option<usize> = None;
+                let mut statuses: Vec<String> = Vec::new();
+                for (pane_id, rect) in &pane_rects {
+                    let out = self.render_pane(
+                        ui,
+                        &painter,
+                        *pane_id,
+                        *rect,
+                        self.active,
+                        ctrl,
+                        scroll_delta,
+                    );
+                    if out.focus {
+                        focus_req = Some(*pane_id);
+                    }
+                    if let Some(t) = out.copy_text {
+                        copy_text = Some(t);
+                    }
+                    if out.close {
+                        close_pane = Some(*pane_id);
+                    }
+                    if let Some(st) = out.status {
+                        statuses.push(st);
                     }
                 }
 
-                if response.clicked() || response.drag_started() || response.dragged() {
-                    ui.memory_mut(|m| m.request_focus(response.id));
+                if let Some(id) = focus_req {
+                    self.tabs[self.active].active_pane_id = id;
                 }
-
-                // Mouse reporting: forward clicks/motion to the PTY so TUI apps
-                // (opencode, claude code, mc, htop...) react to the mouse.
-                let mouse_reporting = self.active_tab().term.mouse_mode != MouseMode::None;
-                if mouse_reporting {
-                    let (pos, mods, pp, pr, sp, sr, mp, mr, pdown) = ui.input(|i| {
-                        (
-                            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
-                            i.modifiers,
-                            i.pointer.primary_pressed(),
-                            i.pointer.primary_released(),
-                            i.pointer.secondary_pressed(),
-                            i.pointer.secondary_released(),
-                            i.pointer.button_pressed(egui::PointerButton::Middle),
-                            i.pointer.button_released(egui::PointerButton::Middle),
-                            i.pointer.primary_down(),
-                        )
-                    });
-                    if let Some(pos) = pos {
-                        let cols = self.active_tab().term.cols;
-                        let rows = self.active_tab().term.rows;
-                        let cell = pos_to_cell(pos, origin, self.cell_w, self.cell_h, cols, rows);
-                        let tab = self.active_tab_mut();
-                        let mode = tab.term.mouse_mode;
-                        let enc = tab.term.mouse_encoding;
-
-                        // Motion events (hover or drag depending on mode)
-                        if tab.last_mouse_cell != Some((cell.col, cell.row)) {
-                            let motion_active = matches!(mode, MouseMode::AnyEvent)
-                                || (matches!(mode, MouseMode::ButtonEvent) && pdown);
-                            if motion_active {
-                                if let Some(b) = session::encode_mouse_event(
-                                    mode, enc, 0, cell.col, cell.row, true, true, mods,
-                                ) {
-                                    let _ = tab.pty.write(&b);
-                                }
-                            }
-                            tab.last_mouse_cell = Some((cell.col, cell.row));
-                        }
-
-                        // Button press/release
-                        let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
-                        for (button, pressed, released) in buttons {
-                            if pressed {
-                                if let Some(b) = session::encode_mouse_event(
-                                    mode, enc, button, cell.col, cell.row, true, false, mods,
-                                ) {
-                                    let _ = tab.pty.write(&b);
-                                }
-                            }
-                            if released {
-                                if let Some(b) = session::encode_mouse_event(
-                                    mode, enc, button, cell.col, cell.row, false, false, mods,
-                                ) {
-                                    let _ = tab.pty.write(&b);
-                                }
-                            }
-                        }
-                    }
-                } else if response.drag_started() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let cell = pos_to_cell(
-                            pos,
-                            origin,
-                            self.cell_w,
-                            self.cell_h,
-                            self.active_tab().term.cols,
-                            self.active_tab().term.rows,
-                        );
-                        let tab = self.active_tab_mut();
-                        tab.sel_start = Some(cell);
-                        tab.sel_end = Some(cell);
+                if let (Some(id), true) = (close_pane, !statuses.is_empty() || close_pane.is_some()) {
+                    let _ = id;
+                }
+                if let Some(id) = close_pane {
+                    if self.tabs[self.active].panes.len() > 1 {
+                        self.tabs[self.active].remove_pane(id);
+                        self.set_status("Panel cerrado".to_string());
                     }
                 }
-                if response.dragged() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let cell = pos_to_cell(
-                            pos,
-                            origin,
-                            self.cell_w,
-                            self.cell_h,
-                            self.active_tab().term.cols,
-                            self.active_tab().term.rows,
-                        );
-                        let tab = self.active_tab_mut();
-                        tab.sel_end = Some(cell);
-                    }
-                }
-                if response.drag_stopped() {
-                    let has_sel = {
-                        let tab = self.active_tab();
-                        match (tab.sel_start, tab.sel_end) {
-                            (Some(s), Some(e)) if s != e => !selected_text(&tab.term, s, e).trim().is_empty(),
-                            _ => false,
-                        }
-                    };
-                    if !has_sel {
-                        let tab = self.active_tab_mut();
-                        tab.sel_start = None;
-                        tab.sel_end = None;
-                    } else if self.copy_on_select {
-                        let tab = self.active_tab();
-                        let text = match (tab.sel_start, tab.sel_end) {
-                            (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
-                            _ => String::new(),
-                        };
-                        ctx.copy_text(text);
-                        self.set_status("Copiado al portapapeles".to_string());
-                    }
-                }
-                if response.clicked() {
-                    let tab = self.active_tab_mut();
-                    tab.sel_start = None;
-                    tab.sel_end = None;
-                }
-
-                // Context menu (right click) only when the app is not consuming the mouse
-                let mut ctx_copy = false;
-                let mut ctx_paste = false;
-                let mut ctx_select_all = false;
-                let mut ctx_clear_selection = false;
-                let mut ctx_clear_terminal = false;
-                if mouse_reporting {
-                    // skip local menu; right click goes to the app
-                } else {
-                response.context_menu(|ui| {
-                    ui.set_min_width(180.0);
-                    if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
-                        ctx_copy = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
-                        ctx_paste = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Seleccionar todo").clicked() {
-                        ctx_select_all = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Limpiar selección").clicked() {
-                        ctx_clear_selection = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Limpiar").clicked() {
-                        ctx_clear_terminal = true;
-                        ui.close_menu();
-                    }
-                });
-                if ctx_copy {
-                    let tab = self.active_tab();
-                    let text = match (tab.sel_start, tab.sel_end) {
-                        (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
-                        _ => screen_to_text(&tab.term),
-                    };
+                if let Some(text) = copy_text {
                     ctx.copy_text(text);
-                    self.set_status("Contenido copiado".to_string());
+                    statuses.push("Contenido copiado".to_string());
                 }
-                if ctx_paste {
-                    // Best-effort clipboard read on Linux
-                    if let Some(text) = read_clipboard_text() {
-                        let tab = self.active_tab_mut();
-                        tab.sel_start = None;
-                        tab.sel_end = None;
-                        self.send_text(&text);
-                        self.set_status("Texto pegado".to_string());
-                    } else {
-                        self.set_status(
-                            "No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string(),
-                        );
-                    }
+                for st in statuses {
+                    self.set_status(st);
                 }
-                if ctx_select_all {
-                    let tab = self.active_tab_mut();
-                    let last_row = tab.term.rows.saturating_sub(1);
-                    let last_col = tab.term.cols.saturating_sub(1);
-                    tab.sel_start = Some(CellPos { row: 0, col: 0 });
-                    tab.sel_end = Some(CellPos {
-                        row: last_row,
-                        col: last_col,
-                    });
-                }
-                if ctx_clear_selection {
-                    let tab = self.active_tab_mut();
-                    tab.sel_start = None;
-                    tab.sel_end = None;
-                }
-                if ctx_clear_terminal {
-                    let tab = self.active_tab_mut();
-                    tab.sel_start = None;
-                    tab.sel_end = None;
-                    // Same behavior as running `clear` in the shell (keeps prompt)
-                    if tab.term.alt_screen.is_none() {
-                        if tab.line.trim().is_empty() {
-                            let _ = tab.pty.write(b"clear\r");
-                        } else {
-                            // Clear current input line first, then run clear
-                            let _ = tab.pty.write(b"\x15clear\r"); // Ctrl+U + clear + Enter
-                            tab.line.clear();
-                            tab.suggestion = None;
-                        }
-                    } else {
-                        // Fallback for alternate screen apps
-                        let _ = tab.pty.write(b"\x0c");
-                    }
-                }
-                }
-
-                if cols != self.active_tab().last_cols || rows != self.active_tab().last_rows {
-                    let tab = self.active_tab_mut();
-                    tab.last_cols = cols;
-                    tab.last_rows = rows;
-                    tab.term.resize(cols, rows);
-                    let _ = tab.pty.resize(cols as u16, rows as u16);
-                }
-
-                let lines = self.active_tab().term.visible_lines_ref();
-                let font_id = FontId::monospace(self.font_size);
-                let muted_suggestion = to_color32(self.theme.panel);
-
-                for (row_idx, (line_opt, is_cursor_line)) in lines.iter().enumerate() {
-                    let empty_row: Vec<Cell> = Vec::new();
-                    let line: &[Cell] = line_opt.map(|l| &l[..]).unwrap_or(&empty_row);
-                    let y = origin.y + row_idx as f32 * self.cell_h;
-
-                    let mut col = 0usize;
-                    while col < line.len() {
-                        let bgc = line[col].effective_bg();
-                        let start = col;
-                        while col < line.len() && line[col].effective_bg() == bgc {
-                            col += 1;
-                        }
-                        if bgc != self.theme.bg {
-                            let x0 = origin.x + start as f32 * self.cell_w;
-                            let x1 = origin.x + col as f32 * self.cell_w;
-                            painter.rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(x0, y),
-                                    egui::pos2(x1, y + self.cell_h),
-                                ),
-                                0.0,
-                                to_color32(bgc),
-                            );
-                        }
-                    }
-
-                    // Selection highlight
-                    if let (Some(ss), Some(se)) =
-                        (self.active_tab().sel_start, self.active_tab().sel_end)
-                    {
-                        let (s0, s1) = normalize_selection(ss, se);
-                        if row_idx >= s0.row && row_idx <= s1.row {
-                            let start_col = if row_idx == s0.row { s0.col } else { 0 };
-                            let end_col = if row_idx == s1.row {
-                                s1.col.min(self.active_tab().term.cols.saturating_sub(1))
-                            } else {
-                                self.active_tab().term.cols.saturating_sub(1)
-                            };
-                            if start_col <= end_col {
-                                let x0 = origin.x + start_col as f32 * self.cell_w;
-                                let x1 = origin.x + (end_col + 1) as f32 * self.cell_w;
-                                let sel = to_color32(self.theme.selection);
-                                painter.rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(x0, y),
-                                        egui::pos2(x1, y + self.cell_h),
-                                    ),
-                                    0.0,
-                                    Color32::from_rgba_unmultiplied(sel.r(), sel.g(), sel.b(), 110),
-                                );
-                            }
-                        }
-                    }
-
-                    // Text pass: batch consecutive same-style cells into one
-                    // galley (huge win vs one layout per char).
-                    let default_fg = self.theme.fg;
-                    let mut col = 0usize;
-                    let line_len = line.len();
-                    while col < line_len {
-                        let cell = &line[col];
-                        // Default-styled spaces are invisible: skip cheaply.
-                        if cell.c == ' '
-                            && cell.effective_fg() == default_fg
-                            && !cell.italic
-                            && !cell.underline
-                        {
-                            col += 1;
-                            continue;
-                        }
-                        let color = to_color32(cell.effective_fg());
-                        let mut fmt = egui::TextFormat::default();
-                        fmt.font_id = font_id.clone();
-                        fmt.color = color;
-                        fmt.italics = cell.italic;
-                        fmt.underline = if cell.underline {
-                            Stroke::new(1.0_f32, color)
-                        } else {
-                            Stroke::NONE
-                        };
-                        let fg = cell.effective_fg();
-                        let (ital, und) = (cell.italic, cell.underline);
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(&cell.c.to_string(), 0.0, fmt.clone());
-                        let start = col;
-                        col += 1;
-                        while col < line_len {
-                            let c = &line[col];
-                            if c.effective_fg() == fg && c.italic == ital && c.underline == und {
-                                job.append(&c.c.to_string(), 0.0, fmt.clone());
-                                col += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        let galley = painter.layout_job(job);
-                        let x = origin.x + start as f32 * self.cell_w;
-                        painter.galley(egui::pos2(x, y), galley, color);
-                    }
-
-                    if *is_cursor_line
-                        && self.active_tab().term.cursor.visible
-                        && self.active_tab().term.scroll_offset == 0
-                        && !self.show_settings
-                        && !self.rename_open
-                        && !self.color_open
-                    {
-                        let cursor_col = self
-                            .active_tab()
-                            .term
-                            .cursor
-                            .col
-                            .min(self.active_tab().term.cols.saturating_sub(1));
-                        let cx = origin.x + cursor_col as f32 * self.cell_w;
-                        let cy = origin.y + self.active_tab().term.cursor.row as f32 * self.cell_h;
-                        let cursor_rect = egui::Rect::from_min_size(
-                            egui::pos2(cx, cy),
-                            egui::vec2(self.cell_w, self.cell_h),
-                        );
-                        let cursor_color = to_color32(self.theme.cursor);
-                        let cursor_rgba = Color32::from_rgba_unmultiplied(
-                            cursor_color.r(),
-                            cursor_color.g(),
-                            cursor_color.b(),
-                            190,
-                        );
-                        let mut draw_block = true;
-                        match self.cursor_style.as_str() {
-                            "bar" => {
-                                draw_block = false;
-                                let w = (self.cell_w * 0.22).max(2.0);
-                                painter.rect_filled(
-                                    egui::Rect::from_min_size(
-                                        egui::pos2(cx, cy),
-                                        egui::vec2(w, self.cell_h),
-                                    ),
-                                    1.0,
-                                    cursor_rgba,
-                                );
-                            }
-                            "underline" => {
-                                draw_block = false;
-                                let h = (self.cell_h * 0.18).max(2.0);
-                                painter.rect_filled(
-                                    egui::Rect::from_min_size(
-                                        egui::pos2(cx, cy + self.cell_h - h),
-                                        egui::vec2(self.cell_w, h),
-                                    ),
-                                    1.0,
-                                    cursor_rgba,
-                                );
-                            }
-                            _ => {
-                                painter.rect_filled(cursor_rect, 2.0, cursor_rgba);
-                            }
-                        }
-                        if draw_block {
-                            if let Some(cell) = line.get(cursor_col) {
-                                if cell.c != ' ' {
-                                    let galley = painter
-                                        .layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
-                                    painter.galley(egui::pos2(cx, cy), galley, bg);
-                                }
-                            }
-                        }
-
-                        // Inline suggestion ghost text after cursor
-                        if let Some(sug) = self.active_tab().suggestion.clone() {
-                            let x = origin.x + (cursor_col as f32 + 1.0) * self.cell_w;
-                            let galley = painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
-                            painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
-                        }
-                    }
-                }
-
-                let _ = muted_suggestion;
             });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_pane(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        pane_id: usize,
+        rect: egui::Rect,
+        tab_index: usize,
+        ctrl: bool,
+        scroll_delta: f32,
+    ) -> PaneOut {
+        let mut out = PaneOut::default();
+        let is_active = self.tabs[tab_index].active_pane_id == pane_id;
+        let multiple_panes = self.tabs[tab_index].panes.len() > 1;
+        let overlays_open = self.show_settings || self.rename_open || self.color_open || self.split_open;
+        let copy_on_select = self.copy_on_select;
+        let cursor_style = self.cursor_style.clone();
+        let theme = self.theme.clone();
+        let font_id = FontId::monospace(self.font_size);
+        let cell_w = self.cell_w;
+        let cell_h = self.cell_h;
+        let Some(pane) = self.tabs[tab_index].pane_mut(pane_id) else {
+            return out;
+        };
+
+        let cols = ((rect.width() / cell_w).round() as usize).max(10);
+        let rows = ((rect.height() / cell_h).round() as usize).max(4);
+        if pane.last_cols != cols || pane.last_rows != rows {
+            pane.last_cols = cols;
+            pane.last_rows = rows;
+            pane.term.resize(cols, rows);
+            let _ = pane.pty.resize(cols as u16, rows as u16);
+        }
+
+        let cell_pad = 6.0_f32;
+        let grid_w = cols as f32 * cell_w;
+        let grid_h = rows as f32 * cell_h;
+        let slack_x = ((rect.width() - grid_w) * 0.5).max(0.0);
+        let slack_y = ((rect.height() - grid_h) * 0.5).max(0.0);
+        let origin = rect.min + egui::vec2(slack_x + cell_pad, slack_y + cell_pad);
+
+        let pane_resp = ui.interact(
+            rect,
+            egui::Id::new(("glyph_pane", tab_index, pane.id)),
+            egui::Sense::click_and_drag(),
+        );
+        if is_active && (pane_resp.clicked() || pane_resp.drag_started() || pane_resp.dragged()) {
+            ui.memory_mut(|m| m.request_focus(pane_resp.id));
+        }
+        if pane_resp.clicked() {
+            out.focus = true;
+        }
+
+        let bg = to_color32(theme.bg);
+        let muted_suggestion = to_color32(theme.panel);
+
+        // Wheel: app mouse reporting > alternate scroll > local scrollback
+        if !ctrl && scroll_delta != 0.0 && pane_resp.hovered() {
+            let lines = ((scroll_delta.abs() / cell_h).ceil() as usize).max(1).min(3);
+            let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
+            let in_alt = pane.term.alt_screen.is_some();
+            if mouse_reporting {
+                let (mode, enc) = (pane.term.mouse_mode, pane.term.mouse_encoding);
+                let (col, row) = ui
+                    .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                    .map(|p| {
+                        let c = pos_to_cell(p, origin, cell_w, cell_h, cols, rows);
+                        (c.col, c.row)
+                    })
+                    .unwrap_or((0, 0));
+                let mods = ui.input(|i| i.modifiers);
+                let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
+                for _ in 0..lines {
+                    if let Some(b) =
+                        session::encode_mouse_event(mode, enc, button, col, row, true, false, mods)
+                    {
+                        let _ = pane.pty.write(&b);
+                    }
+                    if let Some(b) =
+                        session::encode_mouse_event(mode, enc, button, col, row, false, false, mods)
+                    {
+                        let _ = pane.pty.write(&b);
+                    }
+                }
+            } else if in_alt {
+                // Alternate scroll: en pantalla alterna la rueda mueve la app
+                let seq: &[u8] = if scroll_delta > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
+                for _ in 0..lines {
+                    let _ = pane.pty.write(seq);
+                }
+            } else if scroll_delta > 0.0 {
+                pane.term.scroll_view_up(lines * 3);
+                pane.sel_start = None;
+                pane.sel_end = None;
+            } else {
+                pane.term.scroll_view_down(lines * 3);
+                pane.sel_start = None;
+                pane.sel_end = None;
+            }
+        }
+
+        // Mouse reporting: forward clicks/motion to this pane's PTY
+        let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
+        if mouse_reporting {
+            let (pos, mods, pp, pr, sp, sr, mp, mr, pdown) = ui.input(|i| {
+                (
+                    i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+                    i.modifiers,
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_released(),
+                    i.pointer.secondary_pressed(),
+                    i.pointer.secondary_released(),
+                    i.pointer.button_pressed(egui::PointerButton::Middle),
+                    i.pointer.button_released(egui::PointerButton::Middle),
+                    i.pointer.primary_down(),
+                )
+            });
+            if let Some(pos) = pos {
+                if rect.contains(pos) {
+                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                    let mode = pane.term.mouse_mode;
+                    let enc = pane.term.mouse_encoding;
+
+                    if pane.last_mouse_cell != Some((cell.col, cell.row)) {
+                        let motion_active = matches!(mode, MouseMode::AnyEvent)
+                            || (matches!(mode, MouseMode::ButtonEvent) && pdown);
+                        if motion_active {
+                            if let Some(b) = session::encode_mouse_event(
+                                mode, enc, 0, cell.col, cell.row, true, true, mods,
+                            ) {
+                                let _ = pane.pty.write(&b);
+                            }
+                        }
+                        pane.last_mouse_cell = Some((cell.col, cell.row));
+                    }
+
+                    let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
+                    for (button, pressed, released) in buttons {
+                        if pressed {
+                            if let Some(b) = session::encode_mouse_event(
+                                mode, enc, button, cell.col, cell.row, true, false, mods,
+                            ) {
+                                let _ = pane.pty.write(&b);
+                            }
+                        }
+                        if released {
+                            if let Some(b) = session::encode_mouse_event(
+                                mode, enc, button, cell.col, cell.row, false, false, mods,
+                            ) {
+                                let _ = pane.pty.write(&b);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Local selection (only meaningful when the app isn't eating the mouse)
+            if pane_resp.drag_started() {
+                if let Some(pos) = pane_resp.interact_pointer_pos() {
+                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                    pane.sel_start = Some(cell);
+                    pane.sel_end = Some(cell);
+                }
+            }
+            if pane_resp.dragged() {
+                if let Some(pos) = pane_resp.interact_pointer_pos() {
+                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                    pane.sel_end = Some(cell);
+                }
+            }
+            if pane_resp.drag_stopped() {
+                let has_sel = match (pane.sel_start, pane.sel_end) {
+                    (Some(s), Some(e)) if s != e => {
+                        !selected_text(&pane.term, s, e).trim().is_empty()
+                    }
+                    _ => false,
+                };
+                if !has_sel {
+                    pane.sel_start = None;
+                    pane.sel_end = None;
+                } else if copy_on_select {
+                    let text = match (pane.sel_start, pane.sel_end) {
+                        (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
+                        _ => String::new(),
+                    };
+                    out.copy_text = Some(text);
+                }
+            }
+            if pane_resp.clicked() {
+                pane.sel_start = None;
+                pane.sel_end = None;
+            }
+        }
+
+        // Paint rows
+        let lines = pane.term.visible_lines_ref();
+        for (row_idx, (line_opt, is_cursor_line)) in lines.iter().enumerate() {
+            let empty_row: Vec<Cell> = Vec::new();
+            let line: &[Cell] = line_opt.map(|l| &l[..]).unwrap_or(&empty_row);
+            let y = origin.y + row_idx as f32 * cell_h;
+
+            // background runs
+            let mut col = 0usize;
+            while col < line.len() {
+                let bgc = line[col].effective_bg();
+                let start = col;
+                while col < line.len() && line[col].effective_bg() == bgc {
+                    col += 1;
+                }
+                if bgc != theme.bg {
+                    let x0 = origin.x + start as f32 * cell_w;
+                    let x1 = origin.x + col as f32 * cell_w;
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(x0, y),
+                            egui::pos2(x1, y + cell_h),
+                        ),
+                        0.0,
+                        to_color32(bgc),
+                    );
+                }
+            }
+
+            // selection highlight
+            if let (Some(ss), Some(se)) = (pane.sel_start, pane.sel_end) {
+                let (s0, s1) = normalize_selection(ss, se);
+                if row_idx >= s0.row && row_idx <= s1.row {
+                    let start_col = if row_idx == s0.row { s0.col } else { 0 };
+                    let end_col = if row_idx == s1.row {
+                        s1.col.min(cols.saturating_sub(1))
+                    } else {
+                        cols.saturating_sub(1)
+                    };
+                    if start_col <= end_col {
+                        let x0 = origin.x + start_col as f32 * cell_w;
+                        let x1 = origin.x + (end_col + 1) as f32 * cell_w;
+                        let sel = to_color32(theme.selection);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(x0, y),
+                                egui::pos2(x1, y + cell_h),
+                            ),
+                            0.0,
+                            Color32::from_rgba_unmultiplied(sel.r(), sel.g(), sel.b(), 110),
+                        );
+                    }
+                }
+            }
+
+            // text runs (batched)
+            let default_fg = theme.fg;
+            let mut col = 0usize;
+            let line_len = line.len();
+            while col < line_len {
+                let cell = &line[col];
+                if cell.c == ' '
+                    && cell.effective_fg() == default_fg
+                    && !cell.italic
+                    && !cell.underline
+                {
+                    col += 1;
+                    continue;
+                }
+                let color = to_color32(cell.effective_fg());
+                let mut fmt = egui::TextFormat::default();
+                fmt.font_id = font_id.clone();
+                fmt.color = color;
+                fmt.italics = cell.italic;
+                fmt.underline = if cell.underline {
+                    Stroke::new(1.0_f32, color)
+                } else {
+                    Stroke::NONE
+                };
+                let fg = cell.effective_fg();
+                let (ital, und) = (cell.italic, cell.underline);
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&cell.c.to_string(), 0.0, fmt.clone());
+                let start = col;
+                col += 1;
+                while col < line_len {
+                    let c = &line[col];
+                    if c.effective_fg() == fg && c.italic == ital && c.underline == und {
+                        job.append(&c.c.to_string(), 0.0, fmt.clone());
+                        col += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let galley = painter.layout_job(job);
+                let x = origin.x + start as f32 * cell_w;
+                painter.galley(egui::pos2(x, y), galley, color);
+            }
+
+            // cursor + suggestion ghost (active pane only)
+            if *is_cursor_line
+                && is_active
+                && pane.term.cursor.visible
+                && pane.term.scroll_offset == 0
+                && !overlays_open
+            {
+                let cursor_col =
+                    pane.term.cursor.col.min(cols.saturating_sub(1));
+                let cx = origin.x + cursor_col as f32 * cell_w;
+                let cy = origin.y + pane.term.cursor.row as f32 * cell_h;
+                let cursor_rect =
+                    egui::Rect::from_min_size(egui::pos2(cx, cy), egui::vec2(cell_w, cell_h));
+                let cursor_color = to_color32(theme.cursor);
+                let cursor_rgba = Color32::from_rgba_unmultiplied(
+                    cursor_color.r(),
+                    cursor_color.g(),
+                    cursor_color.b(),
+                    190,
+                );
+                let mut draw_block = true;
+                match cursor_style.as_str() {
+                    "bar" => {
+                        draw_block = false;
+                        let w = (cell_w * 0.22).max(2.0);
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(cx, cy),
+                                egui::vec2(w, cell_h),
+                            ),
+                            1.0,
+                            cursor_rgba,
+                        );
+                    }
+                    "underline" => {
+                        draw_block = false;
+                        let h = (cell_h * 0.18).max(2.0);
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(cx, cy + cell_h - h),
+                                egui::vec2(cell_w, h),
+                            ),
+                            1.0,
+                            cursor_rgba,
+                        );
+                    }
+                    _ => {
+                        painter.rect_filled(cursor_rect, 2.0, cursor_rgba);
+                    }
+                }
+                if draw_block {
+                    if let Some(cell) = line.get(cursor_col) {
+                        if cell.c != ' ' {
+                            let galley = painter
+                                .layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
+                            painter.galley(egui::pos2(cx, cy), galley, bg);
+                        }
+                    }
+                }
+
+                // Ghost suggestion: only if nothing was painted there already
+                if let Some(sug) = pane.suggestion.clone() {
+                    let chars = sug.chars().count();
+                    let overlap = ghost_overlaps_text(line, cursor_col + 1, chars);
+                    if !overlap {
+                        let x = origin.x + (cursor_col as f32 + 1.0) * cell_w;
+                        let galley =
+                            painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
+                        painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
+                    }
+                }
+            }
+        }
+
+        // Context menu (only when the app isn't consuming the mouse)
+        if !mouse_reporting {
+            let mut ctx_copy = false;
+            let mut ctx_paste = false;
+            let mut ctx_select_all = false;
+            let mut ctx_clear_selection = false;
+            let mut ctx_clear_terminal = false;
+            pane_resp.context_menu(|ui| {
+                ui.set_min_width(180.0);
+                if multiple_panes && ui.button("Cerrar panel").clicked() {
+                    out.close = true;
+                    ui.close_menu();
+                }
+                if multiple_panes {
+                    ui.separator();
+                }
+                if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
+                    ctx_copy = true;
+                    ui.close_menu();
+                }
+                if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
+                    ctx_paste = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Seleccionar todo").clicked() {
+                    ctx_select_all = true;
+                    ui.close_menu();
+                }
+                if ui.button("Limpiar selección").clicked() {
+                    ctx_clear_selection = true;
+                    ui.close_menu();
+                }
+                if ui.button("Limpiar").clicked() {
+                    ctx_clear_terminal = true;
+                    ui.close_menu();
+                }
+            });
+            if ctx_copy {
+                let text = match (pane.sel_start, pane.sel_end) {
+                    (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
+                    _ => screen_to_text(&pane.term),
+                };
+                out.copy_text = Some(text);
+            }
+            if ctx_paste {
+                if let Some(text) = read_clipboard_text() {
+                    pane.term.scroll_view_to_bottom();
+                    pane.sel_start = None;
+                    pane.sel_end = None;
+                    let ok = if pane.term.bracketed_paste && text.contains('\n') {
+                        let mut buf = Vec::new();
+                        buf.extend_from_slice(b"\x1b[200~");
+                        buf.extend_from_slice(text.as_bytes());
+                        buf.extend_from_slice(b"\x1b[201~");
+                        pane.pty.write(&buf).is_ok()
+                    } else {
+                        pane.pty.write(text.as_bytes()).is_ok()
+                    };
+                    out.status = Some(if ok {
+                        "Texto pegado".to_string()
+                    } else {
+                        "No se pudo pegar".to_string()
+                    });
+                } else {
+                    out.status =
+                        Some("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
+                }
+            }
+            if ctx_select_all {
+                let last_row = pane.term.rows.saturating_sub(1);
+                let last_col = pane.term.cols.saturating_sub(1);
+                pane.sel_start = Some(CellPos { row: 0, col: 0 });
+                pane.sel_end = Some(CellPos {
+                    row: last_row,
+                    col: last_col,
+                });
+            }
+            if ctx_clear_selection {
+                pane.sel_start = None;
+                pane.sel_end = None;
+            }
+            if ctx_clear_terminal {
+                pane.sel_start = None;
+                pane.sel_end = None;
+                if pane.term.alt_screen.is_none() {
+                    if pane.line.trim().is_empty() {
+                        let _ = pane.pty.write(b"clear\r");
+                    } else {
+                        let _ = pane.pty.write(b"\x15clear\r");
+                        pane.line.clear();
+                        pane.suggestion = None;
+                    }
+                } else {
+                    let _ = pane.pty.write(b"\x0c");
+                }
+            }
+        }
+
+        let _ = muted_suggestion;
+        out
     }
 
     fn render_modals(&mut self, ctx: &egui::Context) {
         self.render_settings_modal(ctx);
         self.render_tab_modals(ctx);
+        self.render_split_modal(ctx);
     }
 
     fn modal_close_button(ui: &mut egui::Ui, color: Color32) -> bool {
@@ -1912,6 +2194,87 @@ impl GlyphApp {
         }
     }
 
+    fn render_split_modal(&mut self, ctx: &egui::Context) {
+        if !self.split_open {
+            return;
+        }
+        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+        let text = to_color32(self.theme.fg);
+        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
+        let accent = to_color32(self.theme.accent);
+        let frame = egui::Frame::popup(&ctx.style())
+            .fill(to_color32(self.theme.bg))
+            .stroke(Stroke::new(1.0_f32, border))
+            .inner_margin(egui::Margin::same(14));
+        let mut close = false;
+        let mut choice: Option<bool> = None; // Some(true)=columnas, Some(false)=filas
+        let mut header_close = false;
+        let resp = egui::Modal::new(egui::Id::new("glyph_split_modal"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(140))
+            .show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dividir panel")
+                            .color(text)
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        header_close = Self::modal_close_button(ui, muted);
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("El panel activo se dividirá en dos con su propia shell.")
+                        .color(muted)
+                        .size(12.0),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let big = egui::Button::new(
+                        RichText::new("▢  Lado a lado").color(text).size(13.0),
+                    );
+                    if ui
+                        .add(big)
+                        .on_hover_text("Divisor vertical: dos paneles en columnas")
+                        .clicked()
+                    {
+                        choice = Some(true);
+                    }
+                    let big2 = egui::Button::new(
+                        RichText::new("▤  Arriba y abajo").color(text).size(13.0),
+                    );
+                    if ui
+                        .add(big2)
+                        .on_hover_text("Divisor horizontal: dos paneles apilados")
+                        .clicked()
+                    {
+                        choice = Some(false);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Arrastra el divisor para cambiar el tamaño cuando quieras.")
+                        .color(accent.gamma_multiply(0.9))
+                        .size(11.5),
+                );
+            });
+        if resp.backdrop_response.clicked() {
+            close = true;
+        }
+        if header_close {
+            close = true;
+        }
+        if let Some(vertical) = choice {
+            self.split_active_pane(vertical);
+            self.split_open = false;
+        } else if close {
+            self.split_open = false;
+        }
+    }
+
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
         let panel = to_color32(self.theme.panel);
         let panel2 = blend_color(
@@ -2029,11 +2392,11 @@ impl GlyphApp {
                         ui.add_space(8.0);
                         ui.group(|ui| {
                             ui.label(RichText::new("Scrollback").color(text));
-                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_tab().term.max_scrollback)).color(muted));
+                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_pane().term.max_scrollback)).color(muted));
                             ui.horizontal(|ui| {
-                                if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; self.save_settings(); }
-                                if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; self.save_settings(); }
-                                if ui.button("10000").clicked() { self.active_tab_mut().term.max_scrollback = 10000; self.save_settings(); }
+                                if ui.button("2000").clicked() { self.active_pane_mut().term.max_scrollback = 2000; self.save_settings(); }
+                                if ui.button("5000").clicked() { self.active_pane_mut().term.max_scrollback = 5000; self.save_settings(); }
+                                if ui.button("10000").clicked() { self.active_pane_mut().term.max_scrollback = 10000; self.save_settings(); }
                             });
                         });
                     }
@@ -2163,6 +2526,7 @@ impl GlyphApp {
                                     ("Ctrl+Tab / Ctrl+Shift+Tab", "Cambiar de pestaña"),
                                     ("Alt+1..9", "Ir a pestaña específica"),
                                     ("Ctrl+Shift+R", "Renombrar pestaña"),
+                                    ("Ctrl+Shift+D / clic derecho", "Dividir panel (tmux)"),
                                     ("Doble clic en pestaña", "Renombrar"),
                                     ("Tab", "Aceptar sugerencia inline"),
                                     ("↑ / ↓", "Historial de comandos"),
@@ -2497,6 +2861,18 @@ fn is_sensitive_command(cmd: &str) -> bool {
     false
 }
 
+fn looks_like_password_prompt(chunk: &[u8]) -> bool {
+    fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    }
+    let has_colon = chunk.contains(&b':');
+    (contains_ci(chunk, b"password") && (has_colon || contains_ci(chunk, b"for ")))
+        || (contains_ci(chunk, b"contrase") && has_colon)
+        || (contains_ci(chunk, b"passphrase") && (has_colon || contains_ci(chunk, b"for ")))
+        || contains_ci(chunk, b"authentication token")
+        || contains_ci(chunk, b"[sudo]")
+}
+
 fn short_cwd_name(path: &str) -> String {
     if path.is_empty() {
         return "Shell".to_string();
@@ -2533,6 +2909,107 @@ fn theme_description(name: &str) -> &'static str {
 
 fn to_color32(c: crate::terminal::Color) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_interact(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    node: &mut PaneNode,
+    rect: egui::Rect,
+    tab_index: usize,
+    depth: usize,
+    out: &mut Vec<(usize, egui::Rect)>,
+    accent: Color32,
+    border: Color32,
+    border_dim: Color32,
+) {
+    const GAP: f32 = 4.0;
+    match node {
+        PaneNode::Leaf(id) => out.push((*id, rect)),
+        PaneNode::Split {
+            vertical,
+            ratio,
+            first,
+            second,
+        } => {
+            let total = if *vertical { rect.width() } else { rect.height() };
+            let first_len = (total * ratio.clamp(0.15, 0.85))
+                .round()
+                .clamp(GAP, (total - GAP).max(GAP));
+            let divider = if *vertical {
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + first_len - GAP * 0.5, rect.top()),
+                    egui::vec2(GAP, rect.height()),
+                )
+            } else {
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + first_len - GAP * 0.5),
+                    egui::vec2(rect.width(), GAP),
+                )
+            };
+            let id = egui::Id::new(("glyph_split", tab_index, depth));
+            let resp = ui.interact(divider, id, egui::Sense::click_and_drag());
+            let delta = resp.drag_delta();
+            let dragged = resp.dragged();
+            let hovered = resp.hovered();
+            let color = if dragged {
+                accent
+            } else if hovered {
+                border
+            } else {
+                border_dim
+            };
+            painter.rect_filled(divider, 2.0, color);
+            let d = if *vertical { delta.x } else { delta.y };
+            if d != 0.0 {
+                *ratio = (*ratio + d / total.max(1.0)).clamp(0.15, 0.85);
+            }
+            resp.on_hover_cursor(if *vertical {
+                egui::CursorIcon::ResizeHorizontal
+            } else {
+                egui::CursorIcon::ResizeVertical
+            });
+            let (r1, r2) = if *vertical {
+                (
+                    egui::Rect::from_min_max(
+                        rect.left_top(),
+                        egui::pos2(divider.left(), rect.bottom()),
+                    ),
+                    egui::Rect::from_min_max(
+                        egui::pos2(divider.right(), rect.top()),
+                        rect.right_bottom(),
+                    ),
+                )
+            } else {
+                (
+                    egui::Rect::from_min_max(
+                        rect.left_top(),
+                        egui::pos2(rect.right(), divider.top()),
+                    ),
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), divider.bottom()),
+                        rect.right_bottom(),
+                    ),
+                )
+            };
+            layout_interact(
+                ui, painter, first, r1, tab_index, depth * 2 + 1, out, accent, border, border_dim,
+            );
+            layout_interact(
+                ui, painter, second, r2, tab_index, depth * 2 + 2, out, accent, border, border_dim,
+            );
+        }
+    }
+}
+
+/// True when the cells the ghost suggestion would cover already hold text.
+fn ghost_overlaps_text(line: &[Cell], start_col: usize, chars: usize) -> bool {
+    if chars == 0 {
+        return false;
+    }
+    let end = (start_col + chars).min(line.len());
+    (start_col..end).any(|i| line[i].c != ' ')
 }
 
 fn pos_to_cell(
