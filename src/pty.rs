@@ -124,15 +124,37 @@ impl PtyHandle {
     }
 
     pub fn cwd(&self) -> Option<String> {
+        let pid = self.child_pid?;
+
         #[cfg(target_os = "linux")]
         {
-            let pid = self.child_pid?;
             let link = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
             return Some(link.to_string_lossy().to_string());
         }
-        #[cfg(not(target_os = "linux"))]
+
+        #[cfg(target_os = "macos")]
         {
-            let _ = self.child_pid;
+            // Fallback: use lsof to resolve cwd
+            let out = std::process::Command::new("lsof")
+                .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+                .output()
+                .ok()?;
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(path) = line.strip_prefix('n') {
+                        if path.starts_with('/') {
+                            return Some(path.to_string());
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = pid;
             None
         }
     }

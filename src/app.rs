@@ -402,12 +402,15 @@ impl GlyphApp {
         if ctrl && !alt {
             if input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals) {
                 self.font_size = (self.font_size + 1.0).min(32.0);
+                ctx.request_repaint();
             }
             if input.key_pressed(Key::Minus) {
                 self.font_size = (self.font_size - 1.0).max(8.0);
+                ctx.request_repaint();
             }
             if input.key_pressed(Key::Num0) {
                 self.font_size = 14.0;
+                ctx.request_repaint();
             }
         }
         if ctrl && input.key_pressed(Key::Comma) {
@@ -619,7 +622,11 @@ impl GlyphApp {
 
     fn render_tab_bar(&mut self, ctx: &egui::Context) {
         let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let panel2 = blend_color(
+            to_color32(self.theme.panel),
+            to_color32(self.theme.bg),
+            0.35,
+        );
         let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
         let text = to_color32(self.theme.fg);
         let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
@@ -950,16 +957,14 @@ impl GlyphApp {
             .frame(
                 egui::Frame::NONE
                     .fill(to_color32(self.theme.bg))
-                    .inner_margin(egui::Margin::same(14)),
+                    .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
                 self.measure_cell(ui);
                 let avail = ui.available_size();
-                let cell_pad = 10.0_f32;
-                let inner_w = (avail.x - cell_pad * 2.0).max(self.cell_w * 10.0);
-                let inner_h = (avail.y - cell_pad * 2.0).max(self.cell_h * 4.0);
-                let cols = ((inner_w / self.cell_w).floor() as usize).max(10);
-                let rows = ((inner_h / self.cell_h).floor() as usize).max(4);
+                let cell_pad = 6.0_f32;
+                let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
+                let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
 
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
@@ -983,15 +988,15 @@ impl GlyphApp {
                 }
 
                 let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
-                // Center the cell grid inside the padded area so leftover
-                // space is distributed evenly on all sides.
+                // Center the cell grid within the full area, then apply text padding
+                // to the origin only (not to the grid size calculation).
                 let grid_w = cols as f32 * self.cell_w;
                 let grid_h = rows as f32 * self.cell_h;
-                let slack_x = ((inner_w - grid_w) * 0.5).max(0.0);
-                let slack_y = ((inner_h - grid_h) * 0.5).max(0.0);
-                let origin = response.rect.min + egui::vec2(cell_pad + slack_x, cell_pad + slack_y);
+                let slack_x = ((avail.x - grid_w) * 0.5).max(0.0);
+                let slack_y = ((avail.y - grid_h) * 0.5).max(0.0);
+                let origin = response.rect.min + egui::vec2(slack_x + cell_pad, slack_y + cell_pad);
                 let bg = to_color32(self.theme.bg);
-                painter.rect_filled(response.rect, 8.0, bg);
+                painter.rect_filled(response.rect, 0.0, bg);
 
                 if response.clicked() || response.drag_started() || response.dragged() {
                     ui.memory_mut(|m| m.request_focus(response.id));
@@ -1238,12 +1243,6 @@ impl GlyphApp {
                     }
                 }
 
-                painter.rect_stroke(
-                    response.rect,
-                    8.0,
-                    Stroke::new(1.0_f32, BORDER),
-                    egui::StrokeKind::Inside,
-                );
                 let _ = muted_suggestion;
             });
     }
@@ -1265,7 +1264,11 @@ impl GlyphApp {
 
     fn render_tab_modals(&mut self, ctx: &egui::Context) {
         let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let panel2 = blend_color(
+            to_color32(self.theme.panel),
+            to_color32(self.theme.bg),
+            0.35,
+        );
         let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
         let text = to_color32(self.theme.fg);
         let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
@@ -1446,7 +1449,11 @@ impl GlyphApp {
 
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
         let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let panel2 = blend_color(
+            to_color32(self.theme.panel),
+            to_color32(self.theme.bg),
+            0.35,
+        );
         let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
         let text = to_color32(self.theme.fg);
         let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
@@ -1524,10 +1531,19 @@ impl GlyphApp {
                         ui.group(|ui| {
                             ui.label(RichText::new("Tamaño de fuente").color(text));
                             ui.horizontal(|ui| {
-                                if ui.button("A-").clicked() { self.font_size = (self.font_size - 1.0).max(9.0); }
+                                if ui.button("A-").clicked() {
+                                    self.font_size = (self.font_size - 1.0).max(9.0);
+                                    ctx.request_repaint();
+                                }
                                 ui.label(RichText::new(format!("{:.0} px", self.font_size)).color(accent).strong());
-                                if ui.button("A+").clicked() { self.font_size = (self.font_size + 1.0).min(28.0); }
-                                if ui.button("Restablecer").clicked() { self.font_size = 14.0; }
+                                if ui.button("A+").clicked() {
+                                    self.font_size = (self.font_size + 1.0).min(28.0);
+                                    ctx.request_repaint();
+                                }
+                                if ui.button("Restablecer").clicked() {
+                                    self.font_size = 14.0;
+                                    ctx.request_repaint();
+                                }
                             });
                         });
                         ui.add_space(8.0);
@@ -1826,14 +1842,21 @@ fn short_cwd_name(path: &str) -> String {
     if path.is_empty() {
         return "Shell".to_string();
     }
-    let home = std::env::var("HOME").ok();
-    if Some(path) == home.as_deref() {
-        return "~".to_string();
+    let home = std::env::var("HOME")
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok());
+    if let Some(home) = home.as_deref() {
+        if path == home {
+            return "~".to_string();
+        }
     }
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
+    let normalized = path.replace('\\', "/");
+    normalized
+        .trim_end_matches('/')
+        .split('/')
         .filter(|s| !s.is_empty())
+        .last()
+        .map(|s| s.to_string())
         .unwrap_or_else(|| path.to_string())
 }
 
@@ -1913,14 +1936,9 @@ fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
 }
 
 fn read_clipboard_text() -> Option<String> {
-    // Try wl-paste (Wayland), then xclip, then xsel
-    let candidates: [(&str, &[&str]); 3] = [
-        ("wl-paste", &["--no-newline"]),
-        ("xclip", &["-selection", "clipboard", "-o"]),
-        ("xsel", &["--clipboard", "--output"]),
-    ];
-    for (cmd, args) in candidates {
-        if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("pbpaste").output() {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout).to_string();
                 if !text.is_empty() {
@@ -1929,6 +1947,52 @@ fn read_clipboard_text() -> Option<String> {
             }
         }
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        // powershell Get-Clipboard is widely available
+        let candidates: [(&str, &[&str]); 2] = [
+            (
+                "powershell",
+                &["-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            ),
+            ("pwsh", &["-NoProfile", "-Command", "Get-Clipboard -Raw"]),
+        ];
+        for (cmd, args) in candidates {
+            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout).to_string();
+                    let text = text
+                        .trim_end_matches('\r')
+                        .trim_end_matches('\n')
+                        .to_string();
+                    if !text.is_empty() {
+                        return Some(text);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let candidates: [(&str, &[&str]); 3] = [
+            ("wl-paste", &["--no-newline"]),
+            ("xclip", &["-selection", "clipboard", "-o"]),
+            ("xsel", &["--clipboard", "--output"]),
+        ];
+        for (cmd, args) in candidates {
+            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout).to_string();
+                    if !text.is_empty() {
+                        return Some(text);
+                    }
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -2036,20 +2100,53 @@ fn key_to_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<
 
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/liberation-mono/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
-        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-    ];
+    let mut candidates: Vec<String> = Vec::new();
+
+    #[cfg(target_os = "linux")]
+    {
+        candidates.extend(
+            [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/liberation-mono/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+                "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+            ]
+            .into_iter()
+            .map(|s| s.to_string()),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        candidates.extend(
+            [
+                "/System/Library/Fonts/Menlo.ttc",
+                "/System/Library/Fonts/SFNSMono.ttf",
+                "/Library/Fonts/Menlo.ttf",
+                "/System/Library/Fonts/Supplemental/Menlo.ttc",
+            ]
+            .into_iter()
+            .map(|s| s.to_string()),
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        for name in ["consola.ttf", "CascadiaMono.ttf", "lucon.ttf", "cour.ttf"] {
+            candidates.push(format!("{}\\Fonts\\{}", windir, name));
+        }
+    }
+
     for path in candidates {
-        if let Ok(data) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("mono".to_owned(), Arc::new(FontData::from_owned(data)));
+        if let Ok(data) = std::fs::read(&path) {
+            fonts.font_data.insert(
+                "mono".to_owned(),
+                std::sync::Arc::new(FontData::from_owned(data)),
+            );
             fonts
                 .families
                 .get_mut(&FontFamily::Monospace)
