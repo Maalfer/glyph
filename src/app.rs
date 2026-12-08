@@ -1627,10 +1627,12 @@ impl GlyphApp {
                             .color(muted)
                             .size(12.0),
                     );
-                    let edit = ui.add(
-                        TextEdit::singleline(&mut name_text)
-                            .desired_width(290.0)
-                            .hint_text("Ej: frontend, logs, ssh"),
+                    let edit = styled_text_edit(
+                        ui,
+                        &mut name_text,
+                        "Ej: frontend, logs, ssh",
+                        290.0,
+                        blend_color(text, to_color32(self.theme.bg), 0.7),
                     );
                     if !ui.memory(|m| m.has_focus(edit.id)) {
                         edit.request_focus();
@@ -1727,10 +1729,12 @@ impl GlyphApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Custom #RRGGBB").color(muted));
-                        ui.add(
-                            TextEdit::singleline(&mut custom)
-                                .desired_width(120.0)
-                                .hint_text("#7c6dff"),
+                        styled_text_edit(
+                            ui,
+                            &mut custom,
+                            "#7c6dff",
+                            120.0,
+                            blend_color(text, to_color32(self.theme.bg), 0.7),
                         );
                         if ui.button("Aplicar").clicked() {
                             if let Some(c) = parse_hex_color(&custom) {
@@ -1910,10 +1914,12 @@ impl GlyphApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Ruta").color(muted));
-                                ui.add(
-                                    TextEdit::singleline(&mut self.startup_dir_edit)
-                                        .desired_width(300.0)
-                                        .hint_text("Opcional · ej: /home/tu-usuario/proyectos"),
+                                styled_text_edit(
+                                    ui,
+                                    &mut self.startup_dir_edit,
+                                    "Opcional · ej: /home/tu-usuario/proyectos",
+                                    300.0,
+                                    blend_color(text, to_color32(self.theme.bg), 0.7),
                                 );
                                 if ui.button("Aplicar").clicked() {
                                     let p = self.startup_dir_edit.trim().to_string();
@@ -1946,10 +1952,12 @@ impl GlyphApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Ruta").color(muted));
-                                ui.add(
-                                    TextEdit::singleline(&mut self.shell_command_edit)
-                                        .desired_width(300.0)
-                                        .hint_text("Opcional · ej: /usr/bin/fish"),
+                                styled_text_edit(
+                                    ui,
+                                    &mut self.shell_command_edit,
+                                    "Opcional · ej: /usr/bin/fish",
+                                    300.0,
+                                    blend_color(text, to_color32(self.theme.bg), 0.7),
                                 );
                                 if ui.button("Aplicar").clicked() {
                                     let p = self.shell_command_edit.trim().to_string();
@@ -2865,6 +2873,28 @@ fn setup_style(ctx: &egui::Context, theme: &Theme) {
     style.visuals.widgets.inactive.fg_stroke.color = to_color32(theme.fg);
     style.visuals.override_text_color = Some(to_color32(theme.fg));
     ctx.set_style(style);
+}
+
+/// TextEdit with a subtle placeholder drawn in a very muted gray.
+fn styled_text_edit(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    hint_color: Color32,
+) -> egui::Response {
+    let response = ui.add(TextEdit::singleline(text).desired_width(width));
+    if text.is_empty() && !response.has_focus() {
+        let pos = egui::pos2(response.rect.left() + 8.0, response.rect.center().y);
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            hint,
+            FontId::proportional(13.0),
+            hint_color,
+        );
+    }
+    response
 }
 
 fn settings_tab_button(
