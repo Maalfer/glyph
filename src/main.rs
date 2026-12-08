@@ -1,6 +1,7 @@
 mod app;
 mod icons;
 mod pty;
+mod session;
 mod terminal;
 
 use anyhow::Result;

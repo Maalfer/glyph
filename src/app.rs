@@ -1,6 +1,7 @@
 use crate::icons::{self, Icon};
 use crate::pty::PtyHandle;
-use crate::terminal::{Terminal, Theme};
+use crate::session;
+use crate::terminal::{MouseMode, Terminal, Theme};
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke,
     TextEdit,
@@ -166,6 +167,7 @@ struct Tab {
     sel_end: Option<CellPos>,
     selecting: bool,
     sensitive_input: bool,
+    last_mouse_cell: Option<(usize, usize)>,
 }
 
 impl Tab {
@@ -187,6 +189,7 @@ impl Tab {
             sel_end: None,
             selecting: false,
             sensitive_input: false,
+            last_mouse_cell: None,
         }
     }
 
@@ -1228,18 +1231,6 @@ impl GlyphApp {
                     self.font_size = (self.font_size * factor).clamp(8.0, 32.0);
                     self.save_settings();
                     ui.ctx().request_repaint();
-                } else if scroll_delta > 0.0 {
-                    let lines = ((scroll_delta / self.cell_h).ceil() as usize).max(1);
-                    let tab = self.active_tab_mut();
-                    tab.term.scroll_view_up(lines * 3);
-                    tab.sel_start = None;
-                    tab.sel_end = None;
-                } else if scroll_delta < 0.0 {
-                    let lines = (((-scroll_delta) / self.cell_h).ceil() as usize).max(1);
-                    let tab = self.active_tab_mut();
-                    tab.term.scroll_view_down(lines * 3);
-                    tab.sel_start = None;
-                    tab.sel_end = None;
                 }
 
                 let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
@@ -1253,12 +1244,121 @@ impl GlyphApp {
                 let bg = to_color32(self.theme.bg);
                 painter.rect_filled(response.rect, 0.0, bg);
 
+                // Wheel: app mouse reporting > alternate scroll > local scrollback
+                if !ctrl && scroll_delta != 0.0 {
+                    let lines = ((scroll_delta.abs() / self.cell_h).ceil() as usize).max(1).min(3);
+                    let mouse_reporting = self.active_tab().term.mouse_mode != MouseMode::None;
+                    let in_alt = self.active_tab().term.alt_screen.is_some();
+                    if mouse_reporting {
+                        let (mode, enc) = {
+                            let t = self.active_tab();
+                            (t.term.mouse_mode, t.term.mouse_encoding)
+                        };
+                        let cols = self.active_tab().term.cols;
+                        let rows = self.active_tab().term.rows;
+                        let cell = ui
+                            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                            .map(|p| pos_to_cell(p, origin, self.cell_w, self.cell_h, cols, rows))
+                            .unwrap_or(CellPos { row: 0, col: 0 });
+                        let (col, row) = (cell.col, cell.row);
+                        let mods = ui.input(|i| i.modifiers);
+                        let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
+                        let tab = self.active_tab_mut();
+                        for _ in 0..lines {
+                            if let Some(b) =
+                                session::encode_mouse_event(mode, enc, button, col, row, true, false, mods)
+                            {
+                                let _ = tab.pty.write(&b);
+                            }
+                            if let Some(b) =
+                                session::encode_mouse_event(mode, enc, button, col, row, false, false, mods)
+                            {
+                                let _ = tab.pty.write(&b);
+                            }
+                        }
+                    } else if in_alt {
+                        // Alternate scroll: en pantalla alterna la rueda mueve la app
+                        let seq: &[u8] = if scroll_delta > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
+                        let tab = self.active_tab_mut();
+                        for _ in 0..lines {
+                            let _ = tab.pty.write(seq);
+                        }
+                    } else if scroll_delta > 0.0 {
+                        let tab = self.active_tab_mut();
+                        tab.term.scroll_view_up(lines * 3);
+                        tab.sel_start = None;
+                        tab.sel_end = None;
+                    } else {
+                        let tab = self.active_tab_mut();
+                        tab.term.scroll_view_down(lines * 3);
+                        tab.sel_start = None;
+                        tab.sel_end = None;
+                    }
+                }
+
                 if response.clicked() || response.drag_started() || response.dragged() {
                     ui.memory_mut(|m| m.request_focus(response.id));
                 }
 
-                // Mouse selection
-                if response.drag_started() {
+                // Mouse reporting: forward clicks/motion to the PTY so TUI apps
+                // (opencode, claude code, mc, htop...) react to the mouse.
+                let mouse_reporting = self.active_tab().term.mouse_mode != MouseMode::None;
+                if mouse_reporting {
+                    let (pos, mods, pp, pr, sp, sr, mp, mr, pdown) = ui.input(|i| {
+                        (
+                            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+                            i.modifiers,
+                            i.pointer.primary_pressed(),
+                            i.pointer.primary_released(),
+                            i.pointer.secondary_pressed(),
+                            i.pointer.secondary_released(),
+                            i.pointer.button_pressed(egui::PointerButton::Middle),
+                            i.pointer.button_released(egui::PointerButton::Middle),
+                            i.pointer.primary_down(),
+                        )
+                    });
+                    if let Some(pos) = pos {
+                        let cols = self.active_tab().term.cols;
+                        let rows = self.active_tab().term.rows;
+                        let cell = pos_to_cell(pos, origin, self.cell_w, self.cell_h, cols, rows);
+                        let tab = self.active_tab_mut();
+                        let mode = tab.term.mouse_mode;
+                        let enc = tab.term.mouse_encoding;
+
+                        // Motion events (hover or drag depending on mode)
+                        if tab.last_mouse_cell != Some((cell.col, cell.row)) {
+                            let motion_active = matches!(mode, MouseMode::AnyEvent)
+                                || (matches!(mode, MouseMode::ButtonEvent) && pdown);
+                            if motion_active {
+                                if let Some(b) = session::encode_mouse_event(
+                                    mode, enc, 0, cell.col, cell.row, true, true, mods,
+                                ) {
+                                    let _ = tab.pty.write(&b);
+                                }
+                            }
+                            tab.last_mouse_cell = Some((cell.col, cell.row));
+                        }
+
+                        // Button press/release
+                        let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
+                        for (button, pressed, released) in buttons {
+                            if pressed {
+                                if let Some(b) = session::encode_mouse_event(
+                                    mode, enc, button, cell.col, cell.row, true, false, mods,
+                                ) {
+                                    let _ = tab.pty.write(&b);
+                                }
+                            }
+                            if released {
+                                if let Some(b) = session::encode_mouse_event(
+                                    mode, enc, button, cell.col, cell.row, false, false, mods,
+                                ) {
+                                    let _ = tab.pty.write(&b);
+                                }
+                            }
+                        }
+                    }
+                } else if response.drag_started() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let cell = pos_to_cell(
                             pos,
@@ -1315,12 +1415,15 @@ impl GlyphApp {
                     tab.sel_end = None;
                 }
 
-                // Context menu (right click)
+                // Context menu (right click) only when the app is not consuming the mouse
                 let mut ctx_copy = false;
                 let mut ctx_paste = false;
                 let mut ctx_select_all = false;
                 let mut ctx_clear_selection = false;
                 let mut ctx_clear_terminal = false;
+                if mouse_reporting {
+                    // skip local menu; right click goes to the app
+                } else {
                 response.context_menu(|ui| {
                     ui.set_min_width(180.0);
                     if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
@@ -1401,6 +1504,7 @@ impl GlyphApp {
                         // Fallback for alternate screen apps
                         let _ = tab.pty.write(b"\x0c");
                     }
+                }
                 }
 
                 if cols != self.active_tab().last_cols || rows != self.active_tab().last_rows {
