@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 pub struct PtyHandle {
@@ -10,6 +11,7 @@ pub struct PtyHandle {
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn portable_pty::Child + Send>,
     child_pid: Option<u32>,
+    wake: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl PtyHandle {
@@ -35,6 +37,10 @@ impl PtyHandle {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "glyph-terminal");
+        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if std::env::var_os("LANG").is_none() {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
         // Inherit common env vars when present
         for key in [
             "HOME",
@@ -42,10 +48,19 @@ impl PtyHandle {
             "LOGNAME",
             "PATH",
             "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
             "DISPLAY",
             "WAYLAND_DISPLAY",
             "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
             "DBUS_SESSION_BUS_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "EDITOR",
+            "VISUAL",
             "USERPROFILE",
             "SystemRoot",
             "TEMP",
@@ -77,6 +92,8 @@ impl PtyHandle {
             .take_writer()
             .context("failed to take PTY writer")?;
 
+        let wake: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        let wake_reader = Arc::clone(&wake);
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
@@ -86,6 +103,11 @@ impl PtyHandle {
                     Ok(n) => {
                         if tx.send(buf[..n].to_vec()).is_err() {
                             break;
+                        }
+                        if let Ok(guard) = wake_reader.lock() {
+                            if let Some(cb) = guard.as_ref() {
+                                cb();
+                            }
                         }
                     }
                     Err(_) => break,
@@ -100,7 +122,44 @@ impl PtyHandle {
             master: pair.master,
             _child: child,
             child_pid,
+            wake,
         })
+    }
+
+    pub fn set_wake(&self, cb: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = Some(Arc::new(cb));
+        }
+    }
+
+    /// Returns true if a foreground child process (different PGID from the shell) owns the TTY.
+    pub fn has_foreground_child(&self) -> bool {
+        let Some(pid) = self.child_pid else {
+            return false;
+        };
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            let Some(rparen) = stat.rfind(')') else {
+                return false;
+            };
+            let rest = stat[rparen + 1..].trim_start();
+            let mut fields = rest.split_whitespace();
+            // After "(comm)": 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr, 5=tpgid
+            let pgrp = fields.nth(2).and_then(|s| s.parse::<i32>().ok());
+            let tpgid = fields.nth(2).and_then(|s| s.parse::<i32>().ok());
+            if let (Some(pgrp), Some(tpgid)) = (pgrp, tpgid) {
+                return tpgid > 0 && tpgid != pgrp;
+            }
+            false
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            false
+        }
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
@@ -112,12 +171,22 @@ impl PtyHandle {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        self.resize_pixels(cols, rows, 0, 0)
+    }
+
+    pub fn resize_pixels(
+        &self,
+        cols: u16,
+        rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> Result<()> {
         self.master
             .resize(PtySize {
                 rows,
                 cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width,
+                pixel_height,
             })
             .context("failed to resize PTY")?;
         Ok(())

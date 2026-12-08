@@ -41,9 +41,9 @@ impl Theme {
         }
     }
 
-    pub fn warp() -> Self {
+    pub fn dark() -> Self {
         Self {
-            name: "Warp".into(),
+            name: "Oscuro".into(),
             fg: Color::rgb(0xe6, 0xe8, 0xeb),
             bg: Color::rgb(0x0b, 0x0d, 0x12),
             panel: Color::rgb(0x12, 0x14, 0x1c),
@@ -98,7 +98,7 @@ impl Theme {
     }
     pub fn presets() -> Vec<Self> {
         vec![
-            Self::warp(),
+            Self::dark(),
             Self::nord(),
             Self::dracula(),
             Self::monokai(),

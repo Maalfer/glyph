@@ -71,7 +71,16 @@ fn load_config() -> AppConfig {
         let Some((k,v)) = line.split_once('=') else { continue; };
         match k.trim() {
             "font_size" => if let Ok(v) = v.trim().parse::<f32>() { cfg.font_size = v.clamp(8.0, 32.0); },
-            "theme_name" => { let v = v.trim(); if !v.is_empty() { cfg.theme_name = v.to_string(); } },
+            "theme_name" => {
+                let v = v.trim();
+                if !v.is_empty() {
+                    // Migrate renamed themes from older versions
+                    cfg.theme_name = match v {
+                        "Warp" => "Oscuro".to_string(),
+                        other => other.to_string(),
+                    };
+                }
+            },
             "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
             _ => {}
         }
@@ -873,25 +882,17 @@ impl GlyphApp {
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
 
-                                // background: active tab merges with terminal below
+                                // whole tab tinted with its chosen color
                                 let bg = if active {
-                                    term_bg
+                                    blend_color(tab.color, term_bg, 0.62)
                                 } else if hovered {
-                                    Color32::from_white_alpha(10)
+                                    blend_color(tab.color, panel, 0.80)
                                 } else {
-                                    Color32::TRANSPARENT
+                                    blend_color(tab.color, panel, 0.88)
                                 };
                                 ui.painter().rect_filled(rect, 0.0, bg);
 
-                                // hairline separator between inactive tabs
-                                if !active {
-                                    ui.painter().line_segment(
-                                        [rect.right_top(), rect.right_bottom()],
-                                        Stroke::new(1.0, blend_color(border, panel, 0.55)),
-                                    );
-                                }
-
-                                // colored accent line on top of active tab
+                                // full-color accent line on top of active tab
                                 if active {
                                     let accent_rect = egui::Rect::from_min_max(
                                         rect.left_top(),
@@ -2134,7 +2135,7 @@ fn short_cwd_name(path: &str) -> String {
 
 fn theme_description(name: &str) -> &'static str {
     match name {
-        "Warp" => "Estilo Warp, oscuro y moderno",
+        "Oscuro" => "Oscuro moderno y limpio",
         "Nord" => "Oscuro, frío y suave",
         "Dracula" => "Oscuro con acentos vibrantes",
         "Monokai" => "Contraste cálido clásico",
