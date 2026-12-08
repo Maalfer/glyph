@@ -6,6 +6,16 @@
 
 Terminal moderna en Rust.
 
+## Capturas
+
+| Terminal | Temas |
+| --- | --- |
+| ![Terminal](screenshots/terminal-usage.png) | ![Temas](screenshots/theme-picker.png) |
+
+| Ventana principal | Color de pestaña |
+| --- | --- |
+| ![Ventana](screenshots/main-window.png) | ![Color de pestaña](screenshots/tab-color.png) |
+
 ## Instalación
 
 ### Linux (APT)
