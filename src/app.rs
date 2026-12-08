@@ -1,6 +1,19 @@
 use crate::pty::PtyHandle;
 use crate::terminal::{Terminal, Theme};
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke};
+use eframe::egui::{
+    self, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText,
+    Stroke, TextEdit,
+};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+const PANEL: Color32 = Color32::from_rgb(0x12, 0x14, 0x1c);
+const PANEL_2: Color32 = Color32::from_rgb(0x18, 0x1b, 0x24);
+const BORDER: Color32 = Color32::from_rgb(0x2d, 0x31, 0x40);
+const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+const MUTED: Color32 = Color32::from_rgb(0x8a, 0x93, 0x9e);
+const SUGGESTION: Color32 = Color32::from_rgb(0x5d, 0x64, 0x75);
+const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x6d, 0xff);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -9,184 +22,885 @@ enum SettingsTab {
     Ayuda,
 }
 
-pub struct GlyphApp {
+struct Tab {
     term: Terminal,
     pty: PtyHandle,
+    title: String,
+    custom_title: Option<String>,
+    color: Color32,
+    last_cols: usize,
+    last_rows: usize,
+    line: String,
+    history: VecDeque<String>,
+    suggestion: Option<String>,
+}
+
+impl Tab {
+    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize) -> Self {
+        let mut term = Terminal::new(cols, rows);
+        term.apply_theme(theme);
+        Self {
+            term,
+            pty,
+            title: format!("Shell {}", index + 1),
+            custom_title: None,
+            color: tab_palette(index),
+            last_cols: cols,
+            last_rows: rows,
+            line: String::new(),
+            history: VecDeque::new(),
+            suggestion: None,
+        }
+    }
+
+    fn display_title(&self) -> String {
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| self.term.title.clone())
+    }
+
+    fn push_input(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.history.retain(|h| h != &trimmed);
+        self.history.push_front(trimmed);
+        while self.history.len() > 80 {
+            self.history.pop_back();
+        }
+    }
+
+    fn complete_suggestion(&mut self) {
+        if let Some(s) = self.suggestion.clone() {
+            self.line.push_str(&s);
+            self.update_suggestion();
+        }
+    }
+
+    fn accept_history(&mut self, up: bool) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        if up {
+            let current = self.line.trim_start().to_string();
+            let idx = self
+                .history
+                .iter()
+                .position(|h| h == &current)
+                .map(|i| (i + 1).min(self.history.len() - 1))
+                .unwrap_or(0);
+            self.line = self.history[idx].clone();
+        } else {
+            let current = self.line.trim_start().to_string();
+            if let Some(idx) = self.history.iter().position(|h| h == &current) {
+                if idx + 1 >= self.history.len() {
+                    self.line.clear();
+                } else {
+                    self.line = self.history[idx + 1].clone();
+                }
+            }
+        }
+        self.update_suggestion();
+        true
+    }
+
+    fn update_suggestion(&mut self) {
+        let prefix = self.line.trim_start();
+        self.suggestion = self
+            .history
+            .iter()
+            .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
+            .map(|h| h[prefix.len()..].to_string())
+            .or_else(|| suggest_command(&self.line));
+    }
+}
+
+pub struct GlyphApp {
+    tabs: Vec<Tab>,
+    active: usize,
     font_size: f32,
     cell_w: f32,
     cell_h: f32,
-    last_cols: usize,
-    last_rows: usize,
-    window_title: String,
-    show_settings: bool,
-    settings_tab: SettingsTab,
     theme: Theme,
     themes: Vec<Theme>,
+    show_settings: bool,
+    settings_tab: SettingsTab,
     status_message: Option<String>,
+    rename_open: bool,
+    rename_text: String,
+    color_open: bool,
+    custom_color: String,
 }
 
 impl GlyphApp {
     pub fn new(cc: &eframe::CreationContext<'_>, pty: PtyHandle, cols: usize, rows: usize) -> Self {
-        let theme = Theme::nord();
+        let theme = Theme::warp();
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, &theme);
-        let mut term = Terminal::new(cols, rows);
-        term.apply_theme(&theme);
+        let first = Tab::new(pty, cols, rows, &theme, 0);
+        init_commands(collect_commands());
         Self {
-            term,
-            pty,
+            tabs: vec![first],
+            active: 0,
             font_size: 14.0,
             cell_w: 0.0,
             cell_h: 0.0,
-            last_cols: cols,
-            last_rows: rows,
-            window_title: "Glyph Terminal".to_string(),
-            show_settings: false,
-            settings_tab: SettingsTab::Temas,
             theme,
             themes: Theme::presets(),
+            show_settings: false,
+            settings_tab: SettingsTab::Temas,
             status_message: None,
+            rename_open: false,
+            rename_text: String::new(),
+            color_open: false,
+            custom_color: String::new(),
         }
     }
 
-    fn measure_cell(&mut self, ui: &egui::Ui) {
-        let font_id = FontId::monospace(self.font_size);
-        let galley = ui.painter().layout_no_wrap("M".to_string(), font_id.clone(), Color32::WHITE);
-        self.cell_w = galley.rect.width().max(1.0);
-        self.cell_h = (galley.rect.height() + 2.0).max(1.0);
+    fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn new_tab(&mut self) {
+        let cols = self.active_tab().last_cols.max(20);
+        let rows = self.active_tab().last_rows.max(8);
+        match PtyHandle::spawn(None, cols as u16, rows as u16) {
+            Ok(pty) => {
+                let index = self.tabs.len();
+                self.tabs
+                    .push(Tab::new(pty, cols, rows, &self.theme, index));
+                self.active = self.tabs.len() - 1;
+                self.status_message = Some(format!("Nueva pestaña {}", index + 1));
+            }
+            Err(e) => self.status_message = Some(format!("No se pudo crear pestaña: {e}")),
+        }
+    }
+
+    fn close_tab(&mut self) {
+        if self.tabs.len() == 1 {
+            return;
+        }
+        self.tabs.remove(self.active);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        self.status_message = Some("Pestaña cerrada".to_string());
+    }
+
+    fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
+        self.theme = theme.clone();
+        for tab in self.tabs.iter_mut() {
+            tab.term.apply_theme(&theme);
+        }
+        setup_style(ctx, &theme);
+        self.status_message = Some(format!("Tema aplicado: {}", theme.name));
+    }
+
+    fn drain_active_pty(&mut self) -> bool {
+        let mut got = false;
+        let mut alive = true;
+        loop {
+            match self.active_tab_mut().pty.rx.try_recv() {
+                Ok(chunk) => {
+                    self.active_tab_mut().term.advance_bytes(&chunk);
+                    got = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    alive = false;
+                    break;
+                }
+            }
+        }
+        if got {
+            let responses = std::mem::take(&mut self.active_tab_mut().term.responses);
+            for r in responses {
+                let _ = self.active_tab_mut().pty.write(&r);
+            }
+            let title = self.active_tab().term.title.clone();
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if tab.custom_title.is_none() {
+                    tab.title = title;
+                }
+            }
+            self.active_tab_mut().update_suggestion();
+        }
+        alive
+    }
+
+    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        let input = ctx.input(|i| i.clone());
+        let ctrl = input.modifiers.ctrl;
+        let alt = input.modifiers.alt;
+        let shift = input.modifiers.shift;
+
+        if ctrl && !shift && input.key_pressed(Key::T) {
+            self.new_tab();
+        }
+        if ctrl && shift && input.key_pressed(Key::W) {
+            self.close_tab();
+        }
+        if ctrl && !shift && input.key_pressed(Key::W) {
+            self.close_tab();
+        }
+        if ctrl && !shift && input.key_pressed(Key::Tab) {
+            if self.tabs.len() > 1 {
+                self.active =
+                    (self.active + if shift { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
+            }
+        }
+        if alt {
+            let digits = [
+                (Key::Num1, 0usize),
+                (Key::Num2, 1),
+                (Key::Num3, 2),
+                (Key::Num4, 3),
+                (Key::Num5, 4),
+                (Key::Num6, 5),
+                (Key::Num7, 6),
+                (Key::Num8, 7),
+                (Key::Num9, 8),
+            ];
+            for (key, idx) in digits {
+                if input.key_pressed(key) && idx < self.tabs.len() {
+                    self.active = idx;
+                    break;
+                }
+            }
+        }
+        if input.key_pressed(Key::F2) || (ctrl && shift && input.key_pressed(Key::R)) {
+            self.rename_open = true;
+            self.rename_text = self.active_tab().display_title();
+        }
+        if ctrl && input.key_pressed(Key::Comma) {
+            self.show_settings = !self.show_settings;
+        }
+    }
+
+    fn send_text(&mut self, text: &str) {
+        let tab = self.active_tab_mut();
+        tab.term.scroll_view_to_bottom();
+        if tab.term.bracketed_paste && text.contains('\n') {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"\x1b[200~");
+            buf.extend_from_slice(text.as_bytes());
+            buf.extend_from_slice(b"\x1b[201~");
+            let _ = tab.pty.write(&buf);
+        } else {
+            let _ = tab.pty.write(text.as_bytes());
+        }
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.show_settings {
-            // Don't send keys to terminal while settings modal is open (except Escape to close is handled by UI)
-            // Still consume paste/copy? no.
+        if self.show_settings || self.rename_open || self.color_open {
             return;
         }
 
         let events = ctx.input(|i| i.events.clone());
-        let mut text_to_send: Vec<u8> = Vec::new();
+        let mut text_to_send = String::new();
         let mut paste_text: Option<String> = None;
 
         for ev in events {
             match ev {
                 egui::Event::Text(t) => {
-                    if t.is_empty() { continue; }
-                    if t.chars().all(|c| c.is_control()) { continue; }
-                    if t.len() == 1 {
-                        let b = t.as_bytes()[0];
-                        if b < 0x20 { continue; }
+                    if t.is_empty() || t.chars().all(|c| c.is_control()) {
+                        continue;
                     }
-                    if self.term.bracketed_paste && t.contains('\n') {
-                        text_to_send.extend_from_slice(b"\x1b[200~");
-                        text_to_send.extend_from_slice(t.as_bytes());
-                        text_to_send.extend_from_slice(b"\x1b[201~");
+                    if t.len() == 1 && t.as_bytes()[0] < 0x20 {
+                        continue;
+                    }
+                    if self.active_tab().term.bracketed_paste && t.contains('\n') {
+                        self.send_text(&t);
                     } else {
-                        text_to_send.extend_from_slice(t.as_bytes());
+                        text_to_send.push_str(&t);
                     }
                 }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
                     if modifiers.ctrl && modifiers.shift && (key == Key::C || key == Key::V) {
                         continue;
                     }
+                    if key == Key::Tab && !modifiers.ctrl && !modifiers.alt {
+                        if self.active_tab().suggestion.is_some() {
+                            let tab = self.active_tab_mut();
+                            tab.complete_suggestion();
+                            continue;
+                        }
+                    }
+                    if key == Key::ArrowUp
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && self.active_tab().line.trim().is_empty()
+                    {
+                        if self.active_tab_mut().accept_history(true) {
+                            continue;
+                        }
+                    }
+                    if key == Key::ArrowDown
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && self.active_tab().line.trim().is_empty()
+                    {
+                        if self.active_tab_mut().accept_history(false) {
+                            continue;
+                        }
+                    }
                     let is_ctrl_combo = modifiers.ctrl && !modifiers.shift;
                     let is_alt_combo = modifiers.alt;
-                    let is_special = matches!(key,
-                        Key::Enter | Key::Backspace | Key::Tab | Key::Escape |
-                        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight |
-                        Key::Home | Key::End | Key::Insert | Key::Delete | Key::PageUp | Key::PageDown |
-                        Key::F1|Key::F2|Key::F3|Key::F4|Key::F5|Key::F6|Key::F7|Key::F8|Key::F9|Key::F10|Key::F11|Key::F12
+                    let is_special = matches!(
+                        key,
+                        Key::Enter
+                            | Key::Backspace
+                            | Key::Tab
+                            | Key::Escape
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::Home
+                            | Key::End
+                            | Key::Insert
+                            | Key::Delete
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::F1
+                            | Key::F2
+                            | Key::F3
+                            | Key::F4
+                            | Key::F5
+                            | Key::F6
+                            | Key::F7
+                            | Key::F8
+                            | Key::F9
+                            | Key::F10
+                            | Key::F11
+                            | Key::F12
                     );
                     if is_ctrl_combo || is_alt_combo || is_special {
-                        if let Some(bytes) = key_to_bytes(key, modifiers, self.term.application_cursor) {
-                            text_to_send.extend_from_slice(&bytes);
+                        if let Some(bytes) =
+                            key_to_bytes(key, modifiers, self.active_tab().term.application_cursor)
+                        {
+                            let s = String::from_utf8_lossy(&bytes).to_string();
+                            text_to_send.push_str(&s);
                         }
                     }
                 }
-                egui::Event::Paste(text) => {
-                    paste_text = Some(text);
-                }
+                egui::Event::Paste(text) => paste_text = Some(text),
                 _ => {}
             }
         }
 
-        let copy_pressed = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::C));
+        let copy_pressed =
+            ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::C));
         if copy_pressed {
-            let text = screen_to_text(&self.term);
+            let text = screen_to_text(&self.active_tab().term);
             ctx.copy_text(text);
             self.status_message = Some("Contenido copiado".to_string());
         }
 
         if let Some(text) = paste_text {
-            if self.term.bracketed_paste {
-                let mut buf = Vec::new();
-                buf.extend_from_slice(b"\x1b[200~");
-                buf.extend_from_slice(text.as_bytes());
-                buf.extend_from_slice(b"\x1b[201~");
-                let _ = self.pty.write(&buf);
-            } else {
-                let _ = self.pty.write(text.as_bytes());
-            }
+            self.send_text(&text);
         }
 
         if !text_to_send.is_empty() {
-            self.term.scroll_view_to_bottom();
-            let _ = self.pty.write(&text_to_send);
+            if text_to_send.contains('\r') || text_to_send == "\r" {
+                let line = self.active_tab().line.clone();
+                if !line.trim().is_empty() {
+                    self.active_tab_mut().push_input(&line);
+                }
+                self.active_tab_mut().line.clear();
+                self.active_tab_mut().suggestion = None;
+            }
+            if text_to_send.contains('\u{7f}') {
+                let mut line = self.active_tab().line.clone();
+                line.pop();
+                self.active_tab_mut().line = line;
+                self.active_tab_mut().update_suggestion();
+            }
+            for ch in text_to_send.chars() {
+                if !ch.is_control() {
+                    self.active_tab_mut().line.push(ch);
+                }
+            }
+            if !text_to_send.contains('\r') {
+                self.active_tab_mut().update_suggestion();
+            }
+            self.send_text(&text_to_send);
         }
     }
 
-    fn drain_pty(&mut self) -> bool {
-        let mut got = false;
-        loop {
-            match self.pty.rx.try_recv() {
-                Ok(chunk) => {
-                    self.term.advance_bytes(&chunk);
-                    got = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
-            }
-        }
-        if got {
-            if !self.term.responses.is_empty() {
-                let responses = std::mem::take(&mut self.term.responses);
-                for r in responses {
-                    let _ = self.pty.write(&r);
-                }
-            }
-            self.window_title = self.term.title.clone();
-        }
-        true
+    fn render_tab_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("tab_bar")
+            .exact_height(44.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("⬡").color(ACCENT).size(18.0));
+                    ui.add_space(6.0);
+                    let tabs = self.tabs.len();
+                    let mut switch_to: Option<usize> = None;
+                    let mut close_idx: Option<usize> = None;
+                    let mut rename_idx: Option<usize> = None;
+
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tabs_scroll")
+                        .show(ui, |ui| {
+                            for (i, tab) in self.tabs.iter().enumerate() {
+                                let active = i == self.active;
+                                let title = tab.display_title();
+                                let short = if title.chars().count() > 22 {
+                                    let mut s: String = title.chars().take(20).collect();
+                                    s.push('…');
+                                    s
+                                } else {
+                                    title
+                                };
+                                let text = RichText::new(short)
+                                    .color(if active { TEXT } else { MUTED })
+                                    .size(12.5);
+                                let mut frame = egui::Frame::group(ui.style())
+                                    .fill(if active {
+                                        PANEL_2
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .inner_margin(egui::Margin::symmetric(10, 5))
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if active { tab.color } else { BORDER },
+                                    ));
+                                if active {
+                                    frame = frame.fill(PANEL_2);
+                                }
+                                let resp = frame
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(8.0, 8.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(rect, 4.0, tab.color);
+                                            ui.add_space(5.0);
+                                            ui.label(text);
+                                        });
+                                    })
+                                    .response;
+
+                                if resp.double_clicked() {
+                                    rename_idx = Some(i);
+                                }
+                                if resp.secondary_clicked() {
+                                    rename_idx = Some(i);
+                                }
+                                if resp.clicked() {
+                                    switch_to = Some(i);
+                                }
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Cerrar pestaña")
+                                    .clicked()
+                                {
+                                    close_idx = Some(i);
+                                }
+                                if i + 1 < tabs {
+                                    ui.add_space(2.0);
+                                }
+                            }
+                        });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button(RichText::new("＋").size(15.0))
+                            .on_hover_text("Nueva pestaña (Ctrl+T)")
+                            .clicked()
+                        {
+                            self.new_tab();
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .button(RichText::new("⚙").size(15.0))
+                            .on_hover_text("Ajustes (Ctrl+,)")
+                            .clicked()
+                        {
+                            self.show_settings = !self.show_settings;
+                        }
+                    });
+
+                    if let Some(i) = switch_to {
+                        self.active = i;
+                    }
+                    if let Some(i) = close_idx {
+                        self.active = i;
+                        self.close_tab();
+                    }
+                    if let Some(i) = rename_idx {
+                        self.active = i;
+                        self.rename_open = true;
+                        self.rename_text = self.tabs[i].display_title();
+                    }
+                    let _ = rename_idx;
+                });
+            });
     }
 
-    fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
-        self.theme = theme.clone();
-        self.term.apply_theme(&theme);
-        setup_style(ctx, &theme);
-        self.status_message = Some(format!("Tema aplicado: {}", self.theme.name));
+    fn render_status_bar(&mut self, ctx: &egui::Context) {
+        let tab = self.active_tab();
+        let mode = if tab.term.alt_screen.is_some() {
+            "APP"
+        } else {
+            "SHELL"
+        };
+        let cwd = current_dir_name();
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(26.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(PANEL_2)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(RichText::new("●").color(tab.color).size(10.0));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(mode).color(ACCENT).size(11.0));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(cwd).color(TEXT).size(11.0));
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!("{}x{}", tab.term.cols, tab.term.rows))
+                            .color(MUTED)
+                            .size(11.0),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!("Tema: {}", self.theme.name))
+                            .color(MUTED)
+                            .size(11.0),
+                    );
+                    if tab.term.scroll_offset > 0 {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("scroll: -{}", tab.term.scroll_offset))
+                                .color(Color32::from_rgb(0xeb, 0xcb, 0x8b))
+                                .size(11.0),
+                        );
+                    }
+                    if let Some(msg) = &self.status_message {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(msg).color(ACCENT).size(11.0));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Ctrl+T nueva · Ctrl+W cerrar · Ctrl+, ajustes")
+                                .color(MUTED)
+                                .size(10.5),
+                        );
+                    });
+                });
+            });
+    }
+
+    fn render_terminal(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(to_color32(self.theme.bg))
+                    .inner_margin(egui::Margin::same(8)),
+            )
+            .show(ctx, |ui| {
+                self.measure_cell(ui);
+                let avail = ui.available_size();
+                let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
+                let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
+
+                let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
+                if scroll_delta > 0.0 {
+                    let lines = ((scroll_delta / self.cell_h).ceil() as usize).max(1);
+                    self.active_tab_mut().term.scroll_view_up(lines * 3);
+                } else if scroll_delta < 0.0 {
+                    let lines = (((-scroll_delta) / self.cell_h).ceil() as usize).max(1);
+                    self.active_tab_mut().term.scroll_view_down(lines * 3);
+                }
+
+                let (response, painter) = ui.allocate_painter(avail, egui::Sense::click());
+                let origin = response.rect.min;
+                let bg = to_color32(self.theme.bg);
+                painter.rect_filled(response.rect, 8.0, bg);
+
+                if response.clicked() {
+                    ui.memory_mut(|m| m.request_focus(response.id));
+                }
+
+                if cols != self.active_tab().last_cols || rows != self.active_tab().last_rows {
+                    let tab = self.active_tab_mut();
+                    tab.last_cols = cols;
+                    tab.last_rows = rows;
+                    tab.term.resize(cols, rows);
+                    let _ = tab.pty.resize(cols as u16, rows as u16);
+                }
+
+                let lines = self.active_tab().term.visible_lines();
+                let font_id = FontId::monospace(self.font_size);
+                let muted_suggestion = to_color32(self.theme.panel);
+
+                for (row_idx, (line, is_cursor_line)) in lines.iter().enumerate() {
+                    let y = origin.y + row_idx as f32 * self.cell_h;
+
+                    let mut col = 0usize;
+                    while col < line.len() {
+                        let bgc = line[col].effective_bg();
+                        let start = col;
+                        while col < line.len() && line[col].effective_bg() == bgc {
+                            col += 1;
+                        }
+                        if bgc != self.theme.bg {
+                            let x0 = origin.x + start as f32 * self.cell_w;
+                            let x1 = origin.x + col as f32 * self.cell_w;
+                            painter.rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(x0, y),
+                                    egui::pos2(x1, y + self.cell_h),
+                                ),
+                                0.0,
+                                to_color32(bgc),
+                            );
+                        }
+                    }
+
+                    let mut col = 0usize;
+                    while col < line.len() {
+                        let cell = &line[col];
+                        if cell.c != ' ' {
+                            let color = to_color32(cell.effective_fg());
+                            let mut job = egui::text::LayoutJob::default();
+                            let mut fmt = egui::TextFormat::default();
+                            fmt.font_id = font_id.clone();
+                            fmt.color = color;
+                            fmt.italics = cell.italic;
+                            fmt.underline = if cell.underline {
+                                Stroke::new(1.0_f32, color)
+                            } else {
+                                Stroke::NONE
+                            };
+                            job.append(&cell.c.to_string(), 0.0, fmt);
+                            let galley = painter.layout_job(job);
+                            let x = origin.x + col as f32 * self.cell_w;
+                            painter.galley(egui::pos2(x, y), galley, color);
+                        }
+                        col += 1;
+                    }
+
+                    if *is_cursor_line
+                        && self.active_tab().term.cursor.visible
+                        && self.active_tab().term.scroll_offset == 0
+                        && !self.show_settings
+                        && !self.rename_open
+                        && !self.color_open
+                    {
+                        let cursor_col = self
+                            .active_tab()
+                            .term
+                            .cursor
+                            .col
+                            .min(self.active_tab().term.cols.saturating_sub(1));
+                        let cx = origin.x + cursor_col as f32 * self.cell_w;
+                        let cy = origin.y + self.active_tab().term.cursor.row as f32 * self.cell_h;
+                        let cursor_rect = egui::Rect::from_min_size(
+                            egui::pos2(cx, cy),
+                            egui::vec2(self.cell_w, self.cell_h),
+                        );
+                        let cursor_color = to_color32(self.theme.cursor);
+                        painter.rect_filled(
+                            cursor_rect,
+                            2.0,
+                            Color32::from_rgba_unmultiplied(
+                                cursor_color.r(),
+                                cursor_color.g(),
+                                cursor_color.b(),
+                                190,
+                            ),
+                        );
+                        if let Some(cell) = line.get(cursor_col) {
+                            if cell.c != ' ' {
+                                let galley =
+                                    painter.layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
+                                painter.galley(egui::pos2(cx, cy), galley, bg);
+                            }
+                        }
+
+                        // Inline suggestion ghost text after cursor
+                        if let Some(sug) = self.active_tab().suggestion.clone() {
+                            let x = origin.x + (cursor_col as f32 + 1.0) * self.cell_w;
+                            let galley = painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
+                            painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
+                        }
+                    }
+                }
+
+                painter.rect_stroke(
+                    response.rect,
+                    8.0,
+                    Stroke::new(1.0_f32, BORDER),
+                    egui::StrokeKind::Inside,
+                );
+                let _ = muted_suggestion;
+            });
+    }
+
+    fn render_modals(&mut self, ctx: &egui::Context) {
+        self.render_settings_modal(ctx);
+        self.render_tab_modals(ctx);
+    }
+
+    fn render_tab_modals(&mut self, ctx: &egui::Context) {
+        if self.rename_open {
+            let mut open = true;
+            let mut text = self.rename_text.clone();
+            let mut apply = false;
+            let mut close = false;
+            egui::Window::new("Renombrar pestaña")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(to_color32(self.theme.bg))
+                        .stroke(Stroke::new(1.0_f32, BORDER)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("Nombre visible para esta pestaña").color(TEXT));
+                    ui.add_space(6.0);
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut text)
+                            .desired_width(280.0)
+                            .hint_text("Ej: frontend, logs, ssh"),
+                    );
+                    resp.request_focus();
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Guardar").clicked() || ui.input(|i| i.key_pressed(Key::Enter))
+                        {
+                            apply = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if apply {
+                let t = text.trim().to_string();
+                if !t.is_empty() {
+                    self.tabs[self.active].custom_title = Some(t);
+                    self.status_message = Some("Pestaña renombrada".to_string());
+                }
+            }
+            self.rename_open = open && !apply && !close;
+            self.rename_text = text;
+        }
+
+        if self.color_open {
+            let mut open = true;
+            let mut custom = self.custom_color.clone();
+            let mut picked: Option<Color32> = None;
+            egui::Window::new("Color de pestaña")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(to_color32(self.theme.bg))
+                        .stroke(Stroke::new(1.0_f32, BORDER)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("Elige un color para la pestaña activa").color(TEXT));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for c in TAB_COLORS {
+                            let selected = self.tabs[self.active].color == c;
+                            let (rect, resp) = ui
+                                .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect, 6.0, c);
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    6.0,
+                                    Stroke::new(2.0_f32, TEXT),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if resp.clicked() {
+                                picked = Some(c);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Custom #RRGGBB").color(MUTED));
+                        ui.add(
+                            TextEdit::singleline(&mut custom)
+                                .desired_width(120.0)
+                                .hint_text("#7c6dff"),
+                        );
+                        if ui.button("Aplicar").clicked() {
+                            if let Some(c) = parse_hex_color(&custom) {
+                                picked = Some(c);
+                            } else {
+                                self.status_message =
+                                    Some("Color inválido, usa #RRGGBB".to_string());
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if ui.button("Restablecer").clicked() {
+                        picked = Some(tab_palette(self.active));
+                    }
+                });
+            if let Some(c) = picked {
+                self.tabs[self.active].color = c;
+                self.status_message = Some("Color de pestaña actualizado".to_string());
+            }
+            self.color_open = open;
+            self.custom_color = custom;
+        }
     }
 
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_settings { return; }
-
+        if !self.show_settings {
+            return;
+        }
         let mut open = self.show_settings;
-        let panel_color = to_color32(self.theme.panel);
-        let bg_color = to_color32(self.theme.bg);
-        let accent = to_color32(self.theme.accent);
-        let fg = to_color32(self.theme.fg);
-
+        let accent = ACCENT;
         egui::Window::new("⚙ Ajustes")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(560.0)
-            .frame(egui::Frame::window(&ctx.style()).fill(bg_color).stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x3a, 0x40, 0x4c))))
+            .frame(egui::Frame::window(&ctx.style()).fill(to_color32(self.theme.bg)).stroke(Stroke::new(1.0_f32, BORDER)))
             .show(ctx, |ui| {
                 ui.set_min_height(320.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Temas, RichText::new("🎨 Temas").color(fg));
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Apariencia, RichText::new("🔧 Apariencia").color(fg));
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Ayuda, RichText::new("❓ Ayuda").color(fg));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Temas, RichText::new("🎨 Temas").color(TEXT));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Apariencia, RichText::new("🔧 Apariencia").color(TEXT));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Ayuda, RichText::new("❓ Ayuda").color(TEXT));
                 });
                 ui.add_space(8.0);
                 ui.separator();
@@ -200,45 +914,22 @@ impl GlyphApp {
                         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                             for theme in themes.iter() {
                                 let selected = self.theme.name == theme.name;
-                                let mut frame = egui::Frame::group(ui.style()).fill(panel_color).inner_margin(egui::Margin::same(10));
-                                if selected {
-                                    frame = frame.stroke(Stroke::new(1.0_f32, accent));
-                                } else {
-                                    frame = frame.stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x3a, 0x40, 0x4c)));
-                                }
+                                let mut frame = egui::Frame::group(ui.style()).fill(PANEL).inner_margin(egui::Margin::same(10));
+                                frame = frame.stroke(Stroke::new(1.0_f32, if selected { accent } else { BORDER }));
                                 frame.show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        // Color preview
                                         let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 28.0), egui::Sense::hover());
                                         ui.painter().rect_filled(rect, 4.0, to_color32(theme.bg));
-                                        ui.painter().rect_filled(
-                                            egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 7.0), egui::vec2(14.0, 4.0)),
-                                            1.0,
-                                            to_color32(theme.accent),
-                                        );
-                                        ui.painter().rect_filled(
-                                            egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 15.0), egui::vec2(22.0, 4.0)),
-                                            1.0,
-                                            to_color32(theme.fg),
-                                        );
-                                        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(0x55, 0x55, 0x55)), egui::StrokeKind::Inside);
-
+                                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 7.0), egui::vec2(14.0, 4.0)), 1.0, to_color32(theme.accent));
+                                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 15.0), egui::vec2(22.0, 4.0)), 1.0, to_color32(theme.fg));
+                                        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
                                         ui.vertical(|ui| {
-                                            ui.label(RichText::new(&theme.name).color(fg).strong());
-                                            let desc = match theme.name.as_str() {
-                                                "Nord" => "Oscuro, frío y suave (por defecto)",
-                                                "Dracula" => "Oscuro con acentos vibrantes",
-                                                "Monokai" => "Contraste cálido clásico",
-                                                "Solarized Dark" => "Paleta Solarized para sesiones largas",
-                                                "Claro" => "Tema claro para entornos iluminados",
-                                                _ => "Tema personalizado",
-                                            };
-                                            ui.label(RichText::new(desc).color(Color32::from_rgb(0x9a, 0xa5, 0xb1)).size(12.0));
+                                            ui.label(RichText::new(&theme.name).color(TEXT).strong());
+                                            ui.label(RichText::new(theme_description(&theme.name)).color(MUTED).size(12.0));
                                         });
-
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let btn_text = if selected { "Activo" } else { "Aplicar" };
-                                            if ui.add_enabled(!selected, egui::Button::new(btn_text)).clicked() {
+                                            let btn = if selected { "Activo" } else { "Aplicar" };
+                                            if ui.add_enabled(!selected, egui::Button::new(btn)).clicked() {
                                                 let t = theme.clone();
                                                 self.apply_theme(t, ctx);
                                             }
@@ -252,42 +943,33 @@ impl GlyphApp {
                     SettingsTab::Apariencia => {
                         ui.label(RichText::new("Apariencia").color(accent).strong());
                         ui.add_space(10.0);
-
                         ui.group(|ui| {
-                            ui.label(RichText::new("Tamaño de fuente").color(fg));
+                            ui.label(RichText::new("Tamaño de fuente").color(TEXT));
                             ui.horizontal(|ui| {
-                                if ui.button("A-").clicked() {
-                                    self.font_size = (self.font_size - 1.0).max(9.0);
-                                    self.status_message = Some(format!("Fuente: {} px", self.font_size as i32));
-                                }
+                                if ui.button("A-").clicked() { self.font_size = (self.font_size - 1.0).max(9.0); }
                                 ui.label(RichText::new(format!("{:.0} px", self.font_size)).color(accent).strong());
-                                if ui.button("A+").clicked() {
-                                    self.font_size = (self.font_size + 1.0).min(28.0);
-                                    self.status_message = Some(format!("Fuente: {} px", self.font_size as i32));
-                                }
-                                if ui.button("Restablecer").clicked() {
-                                    self.font_size = 14.0;
-                                }
+                                if ui.button("A+").clicked() { self.font_size = (self.font_size + 1.0).min(28.0); }
+                                if ui.button("Restablecer").clicked() { self.font_size = 14.0; }
                             });
                         });
-
                         ui.add_space(8.0);
                         ui.group(|ui| {
-                            ui.label(RichText::new("Scrollback").color(fg));
-                            ui.label(RichText::new(format!("Líneas máximas en historial: {}", self.term.max_scrollback)).color(Color32::from_rgb(0x9a, 0xa5, 0xb1)));
+                            ui.label(RichText::new("Pestañas").color(TEXT));
+                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla. Usa el botón de color para personalizarla.").color(MUTED));
+                            if ui.button("Abrir gestor de color").clicked() {
+                                self.color_open = true;
+                                self.custom_color = format!("#{:02x}{:02x}{:02x}", self.tabs[self.active].color.r(), self.tabs[self.active].color.g(), self.tabs[self.active].color.b());
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Scrollback").color(TEXT));
+                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_tab().term.max_scrollback)).color(MUTED));
                             ui.horizontal(|ui| {
-                                if ui.button("2000").clicked() { self.term.max_scrollback = 2000; }
-                                if ui.button("5000").clicked() { self.term.max_scrollback = 5000; }
-                                if ui.button("10000").clicked() { self.term.max_scrollback = 10000; }
+                                if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; }
+                                if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; }
+                                if ui.button("10000").clicked() { self.active_tab_mut().term.max_scrollback = 10000; }
                             });
-                        });
-
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Info de sesión").color(fg));
-                            ui.label(RichText::new(format!("Terminal: {}x{}", self.term.cols, self.term.rows)).color(Color32::from_rgb(0x9a, 0xa5, 0xb1)));
-                            ui.label(RichText::new(format!("Shell: {}", std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string()))).color(Color32::from_rgb(0x9a, 0xa5, 0xb1)));
-                            ui.label(RichText::new("TERM: xterm-256color").color(Color32::from_rgb(0x9a, 0xa5, 0xb1)));
                         });
                     }
                     SettingsTab::Ayuda => {
@@ -295,31 +977,36 @@ impl GlyphApp {
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                             ui.group(|ui| {
-                                ui.label(RichText::new("Atajos").color(fg).strong());
+                                ui.label(RichText::new("Atajos").color(TEXT).strong());
                                 let items = [
-                                    ("Ctrl+Shift+C", "Copiar contenido de la sesión"),
-                                    ("Ctrl+Shift+V", "Pegar"),
-                                    ("Rueda del ratón", "Desplazarse por el historial (scrollback)"),
-                                    ("Ctrl+C", "Interrumpir proceso actual (SIGINT)"),
-                                    ("Ctrl+D", "EOF / salir del shell"),
-                                    ("Ctrl+L", "Limpiar pantalla (si el shell lo soporta)"),
-                                    ("Tab", "Autocompletar en shell"),
+                                    ("Ctrl+T", "Nueva pestaña"),
+                                    ("Ctrl+W", "Cerrar pestaña"),
+                                    ("Ctrl+Tab", "Siguiente pestaña"),
+                                    ("Ctrl+Shift+Tab", "Pestaña anterior"),
+                                    ("Alt+1..9", "Ir a pestaña"),
+                                    ("F2 o Ctrl+Shift+R", "Renombrar pestaña"),
+                                    ("Doble clic pestaña", "Renombrar"),
+                                    ("Tab", "Aceptar sugerencia inline"),
+                                    ("↑ / ↓", "Historial de comandos sugeridos"),
+                                    ("Ctrl+Shift+C/V", "Copiar / pegar"),
+                                    ("Ctrl+,", "Abrir ajustes"),
                                 ];
                                 for (k, v) in items {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(k).color(accent).monospace());
-                                        ui.label(RichText::new("-").color(Color32::from_rgb(0x7a, 0x85, 0x91)));
-                                        ui.label(RichText::new(v).color(Color32::from_rgb(0xb8, 0xc2, 0xcc)));
+                                        ui.label(RichText::new("-").color(MUTED));
+                                        ui.label(RichText::new(v).color(TEXT));
                                     });
                                 }
                             });
                             ui.add_space(8.0);
                             ui.group(|ui| {
-                                ui.label(RichText::new("Acerca de Glyph").color(fg).strong());
-                                ui.label(RichText::new("Glyph Terminal es una terminal moderna estilo Warp escrita en Rust.").color(Color32::from_rgb(0xb8, 0xc2, 0xcc)));
-                                ui.label(RichText::new("MVP: emulación VT real por PTY, temas, scrollback y UI moderna.").color(Color32::from_rgb(0xb8, 0xc2, 0xcc)));
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("Tip: abre Ajustes (⚙) para cambiar tema y tamaño de fuente.").color(Color32::from_rgb(0x9a, 0xa5, 0xb1)).italics());
+                                ui.label(RichText::new("Autoría").color(TEXT).strong());
+                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(TEXT));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("LinkedIn:").color(MUTED));
+                                    ui.hyperlink_to("linkedin.com/in/maalfer1", "https://www.linkedin.com/in/maalfer1");
+                                });
                             });
                         });
                     }
@@ -328,188 +1015,181 @@ impl GlyphApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Glyph Terminal v{}", env!("CARGO_PKG_VERSION"))).color(Color32::from_rgb(0x7a, 0x85, 0x91)).size(11.0));
+                    ui.label(RichText::new("Glyph Terminal v0.2").color(MUTED).size(11.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cerrar").clicked() {
-                            self.show_settings = false;
-                        }
+                        if ui.button("Cerrar").clicked() { self.show_settings = false; }
                     });
                 });
             });
-
         self.show_settings = open;
+    }
+
+    fn measure_cell(&mut self, ui: &egui::Ui) {
+        let font_id = FontId::monospace(self.font_size);
+        let galley = ui
+            .painter()
+            .layout_no_wrap("M".to_string(), font_id.clone(), Color32::WHITE);
+        self.cell_w = galley.rect.width().max(1.0);
+        self.cell_h = (galley.rect.height() + 2.0).max(1.0);
     }
 }
 
 impl eframe::App for GlyphApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let alive = self.drain_pty();
+        let alive = self.drain_active_pty();
         if !alive {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.tabs.len() > 1 {
+                self.close_tab();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
+        self.handle_global_shortcuts(ctx);
         self.handle_input(ctx);
 
-        let panel = to_color32(self.theme.panel);
-        let bg = to_color32(self.theme.bg);
-        let fg = to_color32(self.theme.fg);
-        let accent = to_color32(self.theme.accent);
-        let muted = Color32::from_rgb(0x8a, 0x93, 0x9e);
+        self.render_tab_bar(ctx);
+        self.render_status_bar(ctx);
+        self.render_terminal(ctx);
+        self.render_modals(ctx);
 
-        // Top bar
-        egui::TopBottomPanel::top("top_bar")
-            .exact_height(38.0)
-            .frame(egui::Frame::NONE.fill(panel).inner_margin(egui::Margin::symmetric(12, 0)))
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("⬡ GLYPH").color(accent).strong().size(13.0));
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(&self.window_title).color(muted).size(12.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let settings_btn = ui.add(
-                            egui::Button::new(RichText::new("⚙ Ajustes").color(fg).size(12.0))
-                                .fill(Color32::from_rgb(0x2a, 0x30, 0x3a))
-                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x45, 0x4d, 0x58)))
-                        );
-                        if settings_btn.clicked() {
-                            self.show_settings = !self.show_settings;
-                        }
-
-                    });
-                });
-            });
-
-        // Bottom status bar
-        egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(24.0)
-            .frame(egui::Frame::NONE.fill(panel).inner_margin(egui::Margin::symmetric(12, 0)))
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let mode = if self.term.alt_screen.is_some() { "APP" } else { "SHELL" };
-                    ui.label(RichText::new(mode).color(Color32::from_rgb(0xa3, 0xbe, 0x8c)).size(11.0));
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(format!("{}x{}", self.term.cols, self.term.rows)).color(muted).size(11.0));
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(format!("Tema: {}", self.theme.name)).color(muted).size(11.0));
-                    if self.term.scroll_offset > 0 {
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(format!("scroll: -{}", self.term.scroll_offset)).color(Color32::from_rgb(0xeb, 0xcb, 0x8b)).size(11.0));
-                    }
-                    if let Some(msg) = &self.status_message {
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(msg).color(accent).size(11.0));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("Glyph Terminal v{}", env!("CARGO_PKG_VERSION"))).color(muted).size(11.0));
-                    });
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::same(8)))
-            .show(ctx, |ui| {
-                self.measure_cell(ui);
-
-                let avail = ui.available_size();
-                let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
-                let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
-                if cols != self.last_cols || rows != self.last_rows {
-                    self.last_cols = cols;
-                    self.last_rows = rows;
-                    self.term.resize(cols, rows);
-                    let _ = self.pty.resize(cols as u16, rows as u16);
-                }
-
-                let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
-                if scroll_delta > 0.0 {
-                    let lines = ((scroll_delta / self.cell_h).ceil() as usize).max(1);
-                    self.term.scroll_view_up(lines * 3);
-                } else if scroll_delta < 0.0 {
-                    let lines = (((-scroll_delta) / self.cell_h).ceil() as usize).max(1);
-                    self.term.scroll_view_down(lines * 3);
-                }
-
-                let (response, painter) = ui.allocate_painter(avail, egui::Sense::click());
-                let origin = response.rect.min;
-                painter.rect_filled(response.rect, 0.0, bg);
-
-                if response.clicked() {
-                    ui.memory_mut(|m| m.request_focus(response.id));
-                }
-                ui.memory_mut(|m| m.request_focus(response.id));
-
-                let lines = self.term.visible_lines();
-                let font_id = FontId::monospace(self.font_size);
-
-                for (row_idx, (line, is_cursor_line)) in lines.iter().enumerate() {
-                    let y = origin.y + row_idx as f32 * self.cell_h;
-
-                    // Background runs
-                    let mut col = 0usize;
-                    while col < line.len() {
-                        let bgc = line[col].effective_bg();
-                        let start = col;
-                        while col < line.len() && line[col].effective_bg() == bgc { col += 1; }
-                        if bgc != self.theme.bg {
-                            let x0 = origin.x + start as f32 * self.cell_w;
-                            let x1 = origin.x + col as f32 * self.cell_w;
-                            painter.rect_filled(
-                                egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, y + self.cell_h)),
-                                0.0,
-                                to_color32(bgc),
-                            );
-                        }
-                    }
-
-                    // Text
-                    let mut col = 0usize;
-                    while col < line.len() {
-                        let cell = &line[col];
-                        let ch = cell.c;
-                        if ch != ' ' {
-                            let color = to_color32(cell.effective_fg());
-                            let mut job = egui::text::LayoutJob::default();
-                            let mut fmt = egui::TextFormat::default();
-                            fmt.font_id = font_id.clone();
-                            fmt.color = color;
-                            fmt.italics = cell.italic;
-                            fmt.underline = if cell.underline { Stroke::new(1.0_f32, color) } else { Stroke::NONE };
-                            job.append(&ch.to_string(), 0.0, fmt);
-                            let galley = painter.layout_job(job);
-                            let x = origin.x + col as f32 * self.cell_w;
-                            painter.galley(egui::pos2(x, y), galley, color);
-                        }
-                        col += 1;
-                    }
-
-                    // Cursor
-                    if *is_cursor_line && self.term.cursor.visible && self.term.scroll_offset == 0 && !self.show_settings {
-                        let cx = origin.x + self.term.cursor.col.min(self.term.cols.saturating_sub(1)) as f32 * self.cell_w;
-                        let cy = origin.y + self.term.cursor.row as f32 * self.cell_h;
-                        let cursor_rect = egui::Rect::from_min_size(egui::pos2(cx, cy), egui::vec2(self.cell_w, self.cell_h));
-                        let cursor_color = to_color32(self.theme.cursor);
-                        painter.rect_filled(cursor_rect, 1.0, Color32::from_rgba_unmultiplied(cursor_color.r(), cursor_color.g(), cursor_color.b(), 180));
-                        if let Some(cell) = line.get(self.term.cursor.col) {
-                            let ch = if cell.c == ' ' { ' ' } else { cell.c };
-                            if ch != ' ' {
-                                let galley = painter.layout_no_wrap(ch.to_string(), font_id.clone(), bg);
-                                painter.galley(egui::pos2(cx, cy), galley, bg);
-                            }
-                        }
-                    }
-                }
-
-                let top = response.rect.top();
-                painter.line_segment(
-                    [egui::pos2(response.rect.left(), top), egui::pos2(response.rect.right(), top)],
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x2a, 0x2f, 0x3a)),
-                );
-            });
-
-        // Settings modal on top
-        self.render_settings_modal(ctx);
-
-        // Clear transient status message after some time? (simple: keep until next action)
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+fn tab_palette(index: usize) -> Color32 {
+    TAB_COLORS[index % TAB_COLORS.len()]
+}
+
+const TAB_COLORS: [Color32; 8] = [
+    Color32::from_rgb(0x7c, 0x6d, 0xff),
+    Color32::from_rgb(0x4c, 0xc9, 0xf0),
+    Color32::from_rgb(0x54, 0xd1, 0x8f),
+    Color32::from_rgb(0xf0, 0xb4, 0x29),
+    Color32::from_rgb(0xff, 0x6b, 0x6b),
+    Color32::from_rgb(0xff, 0x7a, 0xb8),
+    Color32::from_rgb(0x8a, 0x93, 0x9e),
+    Color32::from_rgb(0x2d, 0xd4, 0xbf),
+];
+
+fn collect_commands() -> Vec<String> {
+    let mut commands = vec![
+        "ls",
+        "cd",
+        "pwd",
+        "cat",
+        "echo",
+        "grep",
+        "rg",
+        "find",
+        "git",
+        "cargo",
+        "npm",
+        "node",
+        "python",
+        "python3",
+        "pip",
+        "docker",
+        "ssh",
+        "scp",
+        "rsync",
+        "vim",
+        "nvim",
+        "nano",
+        "htop",
+        "top",
+        "ps",
+        "kill",
+        "mkdir",
+        "rm",
+        "mv",
+        "cp",
+        "chmod",
+        "chown",
+        "tar",
+        "zip",
+        "unzip",
+        "curl",
+        "wget",
+        "make",
+        "cmake",
+        "gcc",
+        "g++",
+        "rustc",
+        "go",
+        "java",
+        "systemctl",
+    ]
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect::<Vec<_>>();
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(':') {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !name.starts_with('.') && entry.path().is_file() {
+                        commands.push(name);
+                    }
+                }
+            }
+        }
+    }
+    commands.sort();
+    commands.dedup();
+    commands
+}
+
+fn suggest_command(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return None;
+    }
+    let prefix = trimmed;
+    COMMANDS.with(|c| {
+        let commands = c.borrow();
+        commands
+            .iter()
+            .find(|c| c.starts_with(prefix) && c.as_str() != prefix)
+            .cloned()
+            .map(|full| full[prefix.len()..].to_string())
+    })
+}
+
+thread_local! {
+    static COMMANDS: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+}
+
+fn init_commands(commands: Vec<String>) {
+    COMMANDS.with(|c| *c.borrow_mut() = commands);
+}
+
+fn parse_hex_color(s: &str) -> Option<Color32> {
+    let t = s.trim().trim_start_matches('#');
+    if t.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    Some(Color32::from_rgb(r, g, b))
+}
+
+fn current_dir_name() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "~".to_string())
+}
+
+fn theme_description(name: &str) -> &'static str {
+    match name {
+        "Warp" => "Estilo Warp, oscuro y moderno",
+        "Nord" => "Oscuro, frío y suave",
+        "Dracula" => "Oscuro con acentos vibrantes",
+        "Monokai" => "Contraste cálido clásico",
+        "Solarized Dark" => "Paleta Solarized para sesiones largas",
+        "Claro" => "Tema claro para entornos iluminados",
+        _ => "Tema personalizado",
     }
 }
 
@@ -521,13 +1201,17 @@ fn screen_to_text(term: &Terminal) -> String {
     let mut out = String::new();
     for line in term.scrollback.iter() {
         let mut s: String = line.iter().map(|c| c.c).collect();
-        while s.ends_with(' ') { s.pop(); }
+        while s.ends_with(' ') {
+            s.pop();
+        }
         out.push_str(&s);
         out.push('\n');
     }
     for line in term.screen.iter() {
         let mut s: String = line.iter().map(|c| c.c).collect();
-        while s.ends_with(' ') { s.pop(); }
+        while s.ends_with(' ') {
+            s.pop();
+        }
         out.push_str(&s);
         out.push('\n');
     }
@@ -581,7 +1265,11 @@ fn key_to_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<
         Key::Enter => Some(b"\r"),
         Key::Backspace => Some(&[0x7f]),
         Key::Tab => {
-            if modifiers.shift { Some(b"\x1b[Z") } else { Some(b"\t") }
+            if modifiers.shift {
+                Some(b"\x1b[Z")
+            } else {
+                Some(b"\t")
+            }
         }
         Key::Escape => Some(&[0x1b]),
         Key::ArrowUp => Some(if app_cursor { b"\x1bOA" } else { b"\x1b[A" }),
@@ -608,7 +1296,6 @@ fn key_to_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<
         Key::F12 => Some(b"\x1b[24~"),
         _ => None,
     };
-
     seq.map(|s| s.to_vec())
 }
 
@@ -625,9 +1312,19 @@ fn setup_fonts(ctx: &egui::Context) {
     ];
     for path in candidates {
         if let Ok(data) = std::fs::read(path) {
-            fonts.font_data.insert("mono".to_owned(), std::sync::Arc::new(FontData::from_owned(data)));
-            fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "mono".to_owned());
-            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "mono".to_owned());
+            fonts
+                .font_data
+                .insert("mono".to_owned(), Arc::new(FontData::from_owned(data)));
+            fonts
+                .families
+                .get_mut(&FontFamily::Monospace)
+                .unwrap()
+                .insert(0, "mono".to_owned());
+            fonts
+                .families
+                .get_mut(&FontFamily::Proportional)
+                .unwrap()
+                .insert(0, "mono".to_owned());
             break;
         }
     }
@@ -637,7 +1334,11 @@ fn setup_fonts(ctx: &egui::Context) {
 fn setup_style(ctx: &egui::Context, theme: &Theme) {
     let mut style = (*ctx.style()).clone();
     let is_light = theme.name == "Claro";
-    style.visuals = if is_light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    style.visuals = if is_light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
     style.visuals.panel_fill = to_color32(theme.panel);
     style.visuals.window_fill = to_color32(theme.bg);
     style.visuals.extreme_bg_color = to_color32(theme.panel);

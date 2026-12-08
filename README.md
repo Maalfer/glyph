@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Glyph Terminal logo" width="180" />
+</p>
+
 # Glyph Terminal
 
 Terminal moderna estilo Warp, escrita en Rust, enfocada en Linux.
@@ -13,7 +17,10 @@ Terminal moderna estilo Warp, escrita en Rust, enfocada en Linux.
 - Copiar/pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V` (y evento paste)
 - UI oscura estilo moderno con barra superior e inferior
 - Botón de **Ajustes** (modal) con: Temas, Apariencia y Ayuda
-- Temas incluidos: Nord, Dracula, Monokai, Solarized Dark, Claro
+- Temas incluidos: Warp, Nord, Dracula, Monokai, Solarized Dark, Claro
+- **Pestañas múltiples** (`Ctrl+T` nueva, `Ctrl+W` cerrar, `Ctrl+Tab`/`Ctrl+Shift+Tab` cambiar, `Alt+1..9` ir a pestaña)
+- **Renombrar pestañas** (doble clic o `F2`/`Ctrl+Shift+R`) y **color personalizado** por pestaña
+- **Sugerencias inline** estilo fish/zsh mientras escribes (`Tab` para aceptar, historial con `↑`/`↓`)
 - Detección automática de shell (`$SHELL`, fallback `/bin/bash`)
 
 ## Requisitos (Linux)
@@ -48,8 +55,17 @@ O ejecutar el binario compilado:
 
 ## Atajos
 
+- `Ctrl+T`: nueva pestaña
+- `Ctrl+W`: cerrar pestaña
+- `Ctrl+Tab` / `Ctrl+Shift+Tab`: pestaña siguiente / anterior
+- `Alt+1..9`: ir a la pestaña N
+- `F2` o `Ctrl+Shift+R`: renombrar pestaña activa
+- Doble clic en una pestaña: renombrar
+- `Tab`: aceptar sugerencia inline (si hay una)
+- `↑` / `↓`: historial de comandos (cuando la línea está vacía)
 - `Ctrl+Shift+C`: copiar (copia el contenido de la sesión visible + scrollback)
 - `Ctrl+Shift+V`: pegar
+- `Ctrl+,`: abrir ajustes
 - Rueda del ratón: subir/bajar por el scrollback
 - `Enter`, `Tab`, flechas, `Home/End`, `PgUp/PgDn`, `F1-F12`: enviados al shell
 

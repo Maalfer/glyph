@@ -68,9 +68,10 @@ jobs:
           mkdir -p "$PKGDIR/usr/bin"
           mkdir -p "$PKGDIR/usr/share/applications"
           mkdir -p "$PKGDIR/usr/share/doc/${APP_NAME}"
-          mkdir -p "$PKGDIR/usr/share/icons/hicolor/scalable/apps"
+          mkdir -p "$PKGDIR/usr/share/icons/hicolor/512x512/apps"
           install -m 0755 "target/release/${BIN_NAME}" "$PKGDIR/usr/bin/${BIN_NAME}"
           install -m 0644 README.md "$PKGDIR/usr/share/doc/${APP_NAME}/README.md"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
           cat > "$PKGDIR/DEBIAN/control" <<EOF
           Package: ${APP_NAME}
           Version: ${VERSION}
@@ -90,6 +91,7 @@ jobs:
           Name=Glyph Terminal
           Comment=Modern terminal emulator
           Exec=${BIN_NAME}
+          Icon=${APP_NAME}
           Terminal=false
           Type=Application
           Categories=System;TerminalEmulator;

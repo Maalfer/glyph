@@ -6,25 +6,43 @@ use anyhow::Result;
 use app::GlyphApp;
 use pty::PtyHandle;
 
+fn load_icon() -> Option<eframe::egui::viewport::IconData> {
+    let bytes = include_bytes!("../assets/logo.png");
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(eframe::egui::viewport::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> Result<()> {
     env_logger::init();
 
-    let cols: usize = 120;
-    let rows: usize = 32;
-    let pty = PtyHandle::spawn(None, cols as u16, rows as u16)?;
+    let cols: u16 = 120;
+    let rows: u16 = 32;
+
+    let pty = PtyHandle::spawn(None, cols, rows)?;
+
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Glyph Terminal")
+        .with_inner_size([1100.0, 720.0])
+        .with_min_inner_size([500.0, 300.0]);
+
+    if let Some(icon) = load_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
 
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Glyph Terminal")
-            .with_inner_size([1120.0, 760.0])
-            .with_min_inner_size([560.0, 340.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
         "Glyph Terminal",
         options,
-        Box::new(move |cc| Ok(Box::new(GlyphApp::new(cc, pty, cols, rows)))),
+        Box::new(move |cc| Ok(Box::new(GlyphApp::new(cc, pty, cols as usize, rows as usize)))),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;
 

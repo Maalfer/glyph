@@ -35,8 +35,24 @@ impl PtyHandle {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "glyph-terminal");
         // Inherit common env vars when present
-        for key in ["HOME","USER","LOGNAME","PATH","LANG","DISPLAY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","USERPROFILE","SystemRoot","TEMP","TMP"] {
-            if let Ok(val) = std::env::var(key) { cmd.env(key, val); }
+        for key in [
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "PATH",
+            "LANG",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "USERPROFILE",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
         }
         // Set cwd to home/user profile
         if let Ok(home) = std::env::var("HOME") {
@@ -45,11 +61,20 @@ impl PtyHandle {
             cmd.cwd(profile);
         }
 
-        let child = pair.slave.spawn_command(cmd).context("failed to spawn shell")?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .context("failed to spawn shell")?;
         drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().context("failed to clone PTY reader")?;
-        let writer = pair.master.take_writer().context("failed to take PTY writer")?;
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .context("failed to clone PTY reader")?;
+        let writer = pair
+            .master
+            .take_writer()
+            .context("failed to take PTY writer")?;
 
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
         thread::spawn(move || {
@@ -76,7 +101,9 @@ impl PtyHandle {
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
-        self.writer.write_all(data).context("failed to write to PTY")?;
+        self.writer
+            .write_all(data)
+            .context("failed to write to PTY")?;
         self.writer.flush().ok();
         Ok(())
     }

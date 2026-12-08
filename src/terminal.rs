@@ -97,7 +97,14 @@ impl Theme {
         }
     }
     pub fn presets() -> Vec<Self> {
-        vec![Self::warp(), Self::nord(), Self::dracula(), Self::monokai(), Self::solarized_dark(), Self::light()]
+        vec![
+            Self::warp(),
+            Self::nord(),
+            Self::dracula(),
+            Self::monokai(),
+            Self::solarized_dark(),
+            Self::light(),
+        ]
     }
 }
 
@@ -179,7 +186,11 @@ impl Cell {
         fg
     }
     pub fn effective_bg(&self) -> Color {
-        if self.inverse { self.fg } else { self.bg }
+        if self.inverse {
+            self.fg
+        } else {
+            self.bg
+        }
     }
 }
 
@@ -192,7 +203,11 @@ pub struct Cursor {
 
 impl Default for Cursor {
     fn default() -> Self {
-        Self { row: 0, col: 0, visible: true }
+        Self {
+            row: 0,
+            col: 0,
+            visible: true,
+        }
     }
 }
 
@@ -296,14 +311,22 @@ impl Terminal {
         // Best-effort: update cells that were using the old defaults so the theme applies visibly.
         for row in self.screen.iter_mut() {
             for cell in row.iter_mut() {
-                if cell.bg == old_bg { cell.bg = theme.bg; }
-                if cell.fg == old_fg { cell.fg = theme.fg; }
+                if cell.bg == old_bg {
+                    cell.bg = theme.bg;
+                }
+                if cell.fg == old_fg {
+                    cell.fg = theme.fg;
+                }
             }
         }
         for row in self.scrollback.iter_mut() {
             for cell in row.iter_mut() {
-                if cell.bg == old_bg { cell.bg = theme.bg; }
-                if cell.fg == old_fg { cell.fg = theme.fg; }
+                if cell.bg == old_bg {
+                    cell.bg = theme.bg;
+                }
+                if cell.fg == old_fg {
+                    cell.fg = theme.fg;
+                }
             }
         }
         self.dirty = true;
@@ -519,8 +542,12 @@ impl Terminal {
     fn leave_alt_screen(&mut self) {
         if let Some(screen) = self.alt_screen.take() {
             self.screen = screen;
-            if let Some(c) = self.alt_cursor.take() { self.cursor = c; }
-            if let Some(sb) = self.alt_scrollback.take() { self.scrollback = sb; }
+            if let Some(c) = self.alt_cursor.take() {
+                self.cursor = c;
+            }
+            if let Some(sb) = self.alt_scrollback.take() {
+                self.scrollback = sb;
+            }
             self.scroll_offset = 0;
         }
     }
@@ -532,10 +559,21 @@ struct Performer<'a> {
 
 impl<'a> Performer<'a> {
     fn csi_param(params: &Params, idx: usize, default: usize) -> usize {
-        params.iter().nth(idx).and_then(|p| p.first().copied()).map(|v| v as usize).filter(|v| *v != 0).unwrap_or(default)
+        params
+            .iter()
+            .nth(idx)
+            .and_then(|p| p.first().copied())
+            .map(|v| v as usize)
+            .filter(|v| *v != 0)
+            .unwrap_or(default)
     }
     fn csi_param0(params: &Params, idx: usize, default: usize) -> usize {
-        params.iter().nth(idx).and_then(|p| p.first().copied()).map(|v| v as usize).unwrap_or(default)
+        params
+            .iter()
+            .nth(idx)
+            .and_then(|p| p.first().copied())
+            .map(|v| v as usize)
+            .unwrap_or(default)
     }
 }
 
@@ -555,7 +593,8 @@ impl<'a> Perform for Performer<'a> {
                 self.t.cursor.col = 0;
                 self.t.wrap_pending = false;
             }
-            b'\x08' => { // BS
+            b'\x08' => {
+                // BS
                 self.t.wrap_pending = false;
                 self.t.cursor.col = self.t.cursor.col.saturating_sub(1);
             }
@@ -573,7 +612,9 @@ impl<'a> Perform for Performer<'a> {
     fn unhook(&mut self) {}
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        if params.is_empty() { return; }
+        if params.is_empty() {
+            return;
+        }
         // OSC 0;title or OSC 2;title
         if params[0] == b"0" || params[0] == b"2" {
             if let Some(title) = params.get(1) {
@@ -589,84 +630,127 @@ impl<'a> Perform for Performer<'a> {
         let p0 = |idx: usize, def: usize| Self::csi_param0(params, idx, def);
         let private = intermediates.contains(&b'?');
         match action {
-            'A' => { // CUU
+            'A' => {
+                // CUU
                 let n = p(0, 1);
                 self.t.cursor.row = self.t.cursor.row.saturating_sub(n);
                 self.t.wrap_pending = false;
             }
-            'B' => { // CUD
+            'B' => {
+                // CUD
                 let n = p(0, 1);
                 self.t.cursor.row = (self.t.cursor.row + n).min(self.t.rows - 1);
                 self.t.wrap_pending = false;
             }
-            'C' => { // CUF
+            'C' => {
+                // CUF
                 let n = p(0, 1);
                 self.t.cursor.col = (self.t.cursor.col + n).min(self.t.cols - 1);
                 self.t.wrap_pending = false;
             }
-            'D' => { // CUB
+            'D' => {
+                // CUB
                 let n = p(0, 1);
                 self.t.cursor.col = self.t.cursor.col.saturating_sub(n);
                 self.t.wrap_pending = false;
             }
-            'E' => { // CNL
+            'E' => {
+                // CNL
                 let n = p(0, 1);
                 self.t.cursor.row = (self.t.cursor.row + n).min(self.t.rows - 1);
                 self.t.cursor.col = 0;
                 self.t.wrap_pending = false;
             }
-            'F' => { // CPL
+            'F' => {
+                // CPL
                 let n = p(0, 1);
                 self.t.cursor.row = self.t.cursor.row.saturating_sub(n);
                 self.t.cursor.col = 0;
                 self.t.wrap_pending = false;
             }
-            'G' => { // CHA
+            'G' => {
+                // CHA
                 let n = p(0, 1);
                 self.t.cursor.col = n.saturating_sub(1).min(self.t.cols - 1);
                 self.t.wrap_pending = false;
             }
-            'H' | 'f' => { // CUP
+            'H' | 'f' => {
+                // CUP
                 let row = p(0, 1).saturating_sub(1).min(self.t.rows - 1);
                 let col = p(1, 1).saturating_sub(1).min(self.t.cols - 1);
                 self.t.cursor.row = row;
                 self.t.cursor.col = col;
                 self.t.wrap_pending = false;
             }
-            'J' => { // ED
+            'J' => {
+                // ED
                 let mode = p0(0, 0);
                 let row = self.t.cursor.row;
                 let col = self.t.cursor.col;
                 match mode {
                     0 => {
                         // clear from cursor to end
-                        for c in col..self.t.cols { let mut cell = self.t.current_cell(' '); cell.c = ' '; self.t.screen[row][c] = cell; }
-                        for r in (row+1)..self.t.rows { self.t.screen[r] = self.t.erase_line(); }
+                        for c in col..self.t.cols {
+                            let mut cell = self.t.current_cell(' ');
+                            cell.c = ' ';
+                            self.t.screen[row][c] = cell;
+                        }
+                        for r in (row + 1)..self.t.rows {
+                            self.t.screen[r] = self.t.erase_line();
+                        }
                     }
                     1 => {
-                        for r in 0..row { self.t.screen[r] = self.t.erase_line(); }
-                        for c in 0..=col.min(self.t.cols-1) { let mut cell=self.t.current_cell(' '); cell.c=' '; self.t.screen[row][c]=cell; }
+                        for r in 0..row {
+                            self.t.screen[r] = self.t.erase_line();
+                        }
+                        for c in 0..=col.min(self.t.cols - 1) {
+                            let mut cell = self.t.current_cell(' ');
+                            cell.c = ' ';
+                            self.t.screen[row][c] = cell;
+                        }
                     }
                     2 | 3 => {
-                        for r in 0..self.t.rows { self.t.screen[r] = self.t.erase_line(); }
-                        if mode == 3 { self.t.scrollback.clear(); }
+                        for r in 0..self.t.rows {
+                            self.t.screen[r] = self.t.erase_line();
+                        }
+                        if mode == 3 {
+                            self.t.scrollback.clear();
+                        }
                     }
                     _ => {}
                 }
             }
-            'K' => { // EL
+            'K' => {
+                // EL
                 let mode = p0(0, 0);
                 let row = self.t.cursor.row;
                 let col = self.t.cursor.col;
-                let blank = |t: &Terminal| { let mut c = t.current_cell(' '); c.c=' '; c };
+                let blank = |t: &Terminal| {
+                    let mut c = t.current_cell(' ');
+                    c.c = ' ';
+                    c
+                };
                 match mode {
-                    0 => for c in col..self.t.cols { self.t.screen[row][c] = blank(self.t); },
-                    1 => for c in 0..=col.min(self.t.cols-1) { self.t.screen[row][c] = blank(self.t); },
-                    2 => for c in 0..self.t.cols { self.t.screen[row][c] = blank(self.t); },
+                    0 => {
+                        for c in col..self.t.cols {
+                            self.t.screen[row][c] = blank(self.t);
+                        }
+                    }
+                    1 => {
+                        for c in 0..=col.min(self.t.cols - 1) {
+                            self.t.screen[row][c] = blank(self.t);
+                        }
+                    }
+                    2 => {
+                        for c in 0..self.t.cols {
+                            self.t.screen[row][c] = blank(self.t);
+                        }
+                    }
                     _ => {}
                 }
             }
-            'L' => { // IL
+            'L' => {
+                // IL
                 let n = p(0, 1);
                 let row = self.t.cursor.row;
                 if row >= self.t.scroll_top && row <= self.t.scroll_bottom {
@@ -676,48 +760,61 @@ impl<'a> Perform for Performer<'a> {
                     }
                 }
             }
-            'M' => { // DL
+            'M' => {
+                // DL
                 let n = p(0, 1);
                 let row = self.t.cursor.row;
                 if row >= self.t.scroll_top && row <= self.t.scroll_bottom {
                     for _ in 0..n {
                         self.t.screen.remove(row);
-                        self.t.screen.insert(self.t.scroll_bottom, self.t.erase_line());
+                        self.t
+                            .screen
+                            .insert(self.t.scroll_bottom, self.t.erase_line());
                     }
                 }
             }
-            'P' => { // DCH
+            'P' => {
+                // DCH
                 let n = p(0, 1);
                 let row = self.t.cursor.row;
                 let col = self.t.cursor.col;
                 for _ in 0..n.min(self.t.cols.saturating_sub(col)) {
                     self.t.screen[row].remove(col);
-                    let mut cell = self.t.current_cell(' '); cell.c=' '; self.t.screen[row].push(cell);
+                    let mut cell = self.t.current_cell(' ');
+                    cell.c = ' ';
+                    self.t.screen[row].push(cell);
                 }
             }
-            '@' => { // ICH
+            '@' => {
+                // ICH
                 let n = p(0, 1);
                 let row = self.t.cursor.row;
                 let col = self.t.cursor.col;
                 for _ in 0..n.min(self.t.cols.saturating_sub(col)) {
                     self.t.screen[row].pop();
-                    let mut cell = self.t.current_cell(' '); cell.c=' '; self.t.screen[row].insert(col, cell);
+                    let mut cell = self.t.current_cell(' ');
+                    cell.c = ' ';
+                    self.t.screen[row].insert(col, cell);
                 }
             }
-            'S' => { // SU
+            'S' => {
+                // SU
                 let n = p(0, 1);
                 self.t.scroll_up(n);
             }
-            'T' => { // SD
+            'T' => {
+                // SD
                 let n = p(0, 1);
                 self.t.scroll_down(n);
             }
-            'd' => { // VPA
+            'd' => {
+                // VPA
                 let row = p(0, 1).saturating_sub(1).min(self.t.rows - 1);
                 self.t.cursor.row = row;
                 self.t.wrap_pending = false;
             }
-            'r' => { // DECSTBM
+            'r' => {
+                // DECSTBM
                 let top = p(0, 1).saturating_sub(1);
                 let bottom = p(1, self.t.rows).saturating_sub(1).min(self.t.rows - 1);
                 if top < bottom {
@@ -728,33 +825,52 @@ impl<'a> Perform for Performer<'a> {
                 self.t.cursor.col = 0;
                 self.t.wrap_pending = false;
             }
-            'm' => { // SGR
+            'm' => {
+                // SGR
                 self.handle_sgr(params);
             }
-            's' => { self.t.save_cursor(); }
-            'u' => { self.t.restore_cursor(); }
-            'h' | 'l' => { // modes
+            's' => {
+                self.t.save_cursor();
+            }
+            'u' => {
+                self.t.restore_cursor();
+            }
+            'h' | 'l' => {
+                // modes
                 let set = action == 'h';
                 // collect params
                 let mut vals: Vec<u16> = Vec::new();
                 for group in params.iter() {
-                    for v in group.iter() { vals.push(*v); }
+                    for v in group.iter() {
+                        vals.push(*v);
+                    }
                 }
                 for v in vals {
                     match (private, v) {
-                        (true, 25) => { self.t.cursor.visible = set; }
-                        (true, 1049) | (true, 1047) | (true, 47) => {
-                            if set { self.t.enter_alt_screen(); } else { self.t.leave_alt_screen(); }
+                        (true, 25) => {
+                            self.t.cursor.visible = set;
                         }
-                        (true, 1) => { self.t.application_cursor = set; }
-                        (true, 2004) => { self.t.bracketed_paste = set; }
+                        (true, 1049) | (true, 1047) | (true, 47) => {
+                            if set {
+                                self.t.enter_alt_screen();
+                            } else {
+                                self.t.leave_alt_screen();
+                            }
+                        }
+                        (true, 1) => {
+                            self.t.application_cursor = set;
+                        }
+                        (true, 2004) => {
+                            self.t.bracketed_paste = set;
+                        }
                         (true, 7) => { /* autowrap - ignore, we wrap */ }
                         (true, 12) => { /* cursor blink */ }
                         _ => {}
                     }
                 }
             }
-            'n' => { // DSR
+            'n' => {
+                // DSR
                 let v = p0(0, 0);
                 if v == 6 {
                     // cursor position report
@@ -764,7 +880,8 @@ impl<'a> Perform for Performer<'a> {
                     self.t.responses.push(b"\x1b[0n".to_vec());
                 }
             }
-            'c' => { // DA
+            'c' => {
+                // DA
                 if !private {
                     self.t.responses.push(b"\x1b[?6c".to_vec());
                 }
@@ -777,21 +894,25 @@ impl<'a> Perform for Performer<'a> {
         match (intermediates, byte) {
             (b"", b'7') => self.t.save_cursor(),
             (b"", b'8') => self.t.restore_cursor(),
-            (b"", b'M') => { // RI reverse index
+            (b"", b'M') => {
+                // RI reverse index
                 if self.t.cursor.row == self.t.scroll_top {
                     self.t.scroll_down(1);
                 } else {
                     self.t.cursor.row = self.t.cursor.row.saturating_sub(1);
                 }
             }
-            (b"", b'D') => { // IND
+            (b"", b'D') => {
+                // IND
                 self.t.newline();
             }
-            (b"", b'E') => { // NEL
+            (b"", b'E') => {
+                // NEL
                 self.t.cursor.col = 0;
                 self.t.newline();
             }
-            (b"", b'c') => { // RIS reset
+            (b"", b'c') => {
+                // RIS reset
                 let cols = self.t.cols;
                 let rows = self.t.rows;
                 *self.t = Terminal::new(cols, rows);
@@ -806,10 +927,16 @@ impl<'a> Performer<'a> {
         // Flatten params
         let mut vals: Vec<u16> = Vec::new();
         for group in params.iter() {
-            if group.is_empty() { vals.push(0); }
-            for v in group.iter() { vals.push(*v); }
+            if group.is_empty() {
+                vals.push(0);
+            }
+            for v in group.iter() {
+                vals.push(*v);
+            }
         }
-        if vals.is_empty() { vals.push(0); }
+        if vals.is_empty() {
+            vals.push(0);
+        }
         let mut i = 0;
         while i < vals.len() {
             let v = vals[i];
@@ -828,18 +955,24 @@ impl<'a> Performer<'a> {
                 3 => self.t.italic = true,
                 4 => self.t.underline = true,
                 7 => self.t.inverse = true,
-                22 => { self.t.bold = false; self.t.dim = false; }
+                22 => {
+                    self.t.bold = false;
+                    self.t.dim = false;
+                }
                 23 => self.t.italic = false,
                 24 => self.t.underline = false,
                 27 => self.t.inverse = false,
                 30..=37 => self.t.fg = ansi_color((v - 30) as u8),
                 38 => {
-                    if vals.get(i+1) == Some(&5) {
-                        if let Some(&n) = vals.get(i+2) { self.t.fg = ansi_color(n as u8); i += 2; }
-                    } else if vals.get(i+1) == Some(&2) {
-                        let r = vals.get(i+2).copied().unwrap_or(0) as u8;
-                        let g = vals.get(i+3).copied().unwrap_or(0) as u8;
-                        let b = vals.get(i+4).copied().unwrap_or(0) as u8;
+                    if vals.get(i + 1) == Some(&5) {
+                        if let Some(&n) = vals.get(i + 2) {
+                            self.t.fg = ansi_color(n as u8);
+                            i += 2;
+                        }
+                    } else if vals.get(i + 1) == Some(&2) {
+                        let r = vals.get(i + 2).copied().unwrap_or(0) as u8;
+                        let g = vals.get(i + 3).copied().unwrap_or(0) as u8;
+                        let b = vals.get(i + 4).copied().unwrap_or(0) as u8;
                         self.t.fg = Color::rgb(r, g, b);
                         i += 4;
                     }
@@ -847,12 +980,15 @@ impl<'a> Performer<'a> {
                 39 => self.t.fg = self.t.default_fg,
                 40..=47 => self.t.bg = ansi_color((v - 40) as u8),
                 48 => {
-                    if vals.get(i+1) == Some(&5) {
-                        if let Some(&n) = vals.get(i+2) { self.t.bg = ansi_color(n as u8); i += 2; }
-                    } else if vals.get(i+1) == Some(&2) {
-                        let r = vals.get(i+2).copied().unwrap_or(0) as u8;
-                        let g = vals.get(i+3).copied().unwrap_or(0) as u8;
-                        let b = vals.get(i+4).copied().unwrap_or(0) as u8;
+                    if vals.get(i + 1) == Some(&5) {
+                        if let Some(&n) = vals.get(i + 2) {
+                            self.t.bg = ansi_color(n as u8);
+                            i += 2;
+                        }
+                    } else if vals.get(i + 1) == Some(&2) {
+                        let r = vals.get(i + 2).copied().unwrap_or(0) as u8;
+                        let g = vals.get(i + 3).copied().unwrap_or(0) as u8;
+                        let b = vals.get(i + 4).copied().unwrap_or(0) as u8;
                         self.t.bg = Color::rgb(r, g, b);
                         i += 4;
                     }
