@@ -215,6 +215,10 @@ impl Tab {
             return;
         }
         let prefix = self.line.trim_start();
+        if prefix.is_empty() {
+            self.suggestion = None;
+            return;
+        }
         self.suggestion = self
             .history
             .iter()
