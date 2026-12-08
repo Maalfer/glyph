@@ -224,8 +224,17 @@ jobs:
         with:
           name: linux-artifacts
           path: linux-artifacts
+      - name: Import GPG key (optional)
+        if: ${{ env.APT_GPG_PRIVATE_KEY != '' }}
+        shell: bash
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
       - name: Build apt repo structure
         shell: bash
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           VERSION="${{ needs.prepare.outputs.version }}"
@@ -243,10 +252,15 @@ jobs:
           Architectures: amd64
           Components: main
           Description: Glyph Terminal APT repository
+          Date: $(date -Ru)
           EOF
-          # Add checksums
           {
-            echo "Date: $(date -Ru)"
+            echo "MD5Sum:"
+            for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-amd64/Packages.gz; do
+              sz=$(stat -c%s "$f")
+              md=$(md5sum "$f" | awk '{print $1}')
+              echo " $md $sz ${f#dists/stable/}"
+            done
             echo "SHA256:"
             for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-amd64/Packages.gz; do
               sz=$(stat -c%s "$f")
@@ -254,6 +268,14 @@ jobs:
               echo " $sha $sz ${f#dists/stable/}"
             done
           } >> dists/stable/Release
+
+          # Sign repo if key is available
+          if [ -n "${APT_GPG_PRIVATE_KEY:-}" ]; then
+            gpg --batch --yes --pinentry-mode loopback --clearsign -o dists/stable/InRelease dists/stable/Release
+            gpg --batch --yes --pinentry-mode loopback -abs -o dists/stable/Release.gpg dists/stable/Release
+            gpg --armor --export > glyph-archive-keyring.asc
+          fi
+
           cd ..
           touch apt-repo/.nojekyll
           cat > apt-repo/index.html <<'HTML'
