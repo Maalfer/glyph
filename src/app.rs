@@ -2898,11 +2898,20 @@ fn short_cwd_name(path: &str) -> String {
 fn theme_description(name: &str) -> &'static str {
     match name {
         "Oscuro" => "Oscuro moderno y limpio",
-        "Nord" => "Oscuro, frío y suave",
-        "Dracula" => "Oscuro con acentos vibrantes",
+        "Tokyo Night" => "Azul noche inspirado en Tokio",
+        "Catppuccin Mocha" => "Suave, pastel y cómodo",
+        "Dracula" => "El clásico púrpura vibrante",
+        "Gruvbox Dark" => "Retro cálido de contraste medio",
+        "One Dark" => "El gris azulado de Atom",
+        "Rosé Pine" => "Elegante, apagado y rosado",
+        "Everforest" => "Verde bosque relajante",
+        "Kanagawa" => "Tinta japonesa azul y crema",
+        "Nord" => "Azules fríos del norte",
         "Monokai" => "Contraste cálido clásico",
+        "Cyberpunk" => "Neón rosa y verde sobre negro",
         "Solarized Dark" => "Paleta Solarized para sesiones largas",
         "Claro" => "Tema claro para entornos iluminados",
+        "Solarized Light" => "Solarized en versión clara",
         _ => "Tema personalizado",
     }
 }
