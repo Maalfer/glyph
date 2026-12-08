@@ -16,6 +16,8 @@ Terminal moderna en Rust.
 | --- | --- |
 | ![Ventana](screenshots/main-window.png) | ![Color de pestaña](screenshots/tab-color.png) |
 
+*Barra de pestañas de altura completa, colores opcionales por pestaña y controles de ventana integrados.*
+
 ## Instalación
 
 ### Linux (APT)
