@@ -101,15 +101,17 @@ pub fn register_open_urls_handler() {
     let imp: Imp = unsafe { std::mem::transmute(application_open_urls as OpenUrlsFn) };
     let encoding = b"v@:@@\0";
     let class_ptr = class as *const AnyClass as *mut ffi::objc_class;
-    let added = unsafe {
+    let added: u8 = unsafe {
         ffi::class_addMethod(
             class_ptr,
             selector.as_ptr(),
             Some(imp),
             encoding.as_ptr().cast(),
         )
-    };
-    if !added {
+    } as u8;
+    // objc2 maps BOOL to `bool` on arm64 but `i8` on x86_64, hence the u8
+    // normalization above (works on both ABIs).
+    if added == 0 {
         eprintln!("No se pudo registrar application:openURLs: en Glyph Terminal");
     }
 }
