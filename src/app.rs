@@ -83,12 +83,22 @@ fn save_config(cfg: &AppConfig) {
     let Some(path) = config_path() else { return; };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     let content = format!(
         "font_size={}\ntheme_name={}\nmax_scrollback={}\n",
         cfg.font_size, cfg.theme_name, cfg.max_scrollback
     );
-    let _ = std::fs::write(path, content);
+    let _ = std::fs::write(&path, content);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +121,7 @@ struct Tab {
     sel_start: Option<CellPos>,
     sel_end: Option<CellPos>,
     selecting: bool,
+    sensitive_input: bool,
 }
 
 impl Tab {
@@ -131,6 +142,7 @@ impl Tab {
             sel_start: None,
             sel_end: None,
             selecting: false,
+            sensitive_input: false,
         }
     }
 
@@ -141,11 +153,19 @@ impl Tab {
     }
 
     fn push_input(&mut self, text: &str) {
+        if self.sensitive_input {
+            // Never store passwords / sensitive input
+            self.sensitive_input = false;
+            return;
+        }
         if text.is_empty() {
             return;
         }
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() {
+            return;
+        }
+        if is_sensitive_command(&trimmed) {
             return;
         }
         self.history.retain(|h| h != &trimmed);
@@ -163,7 +183,7 @@ impl Tab {
     }
 
     fn accept_history(&mut self, up: bool) -> bool {
-        if self.history.is_empty() {
+        if self.sensitive_input || self.history.is_empty() {
             return false;
         }
         if up {
@@ -190,6 +210,10 @@ impl Tab {
     }
 
     fn update_suggestion(&mut self) {
+        if self.sensitive_input {
+            self.suggestion = None;
+            return;
+        }
         let prefix = self.line.trim_start();
         self.suggestion = self
             .history
@@ -342,6 +366,18 @@ impl GlyphApp {
             loop {
                 match tab.pty.rx.try_recv() {
                     Ok(chunk) => {
+                        let lower = String::from_utf8_lossy(&chunk).to_lowercase();
+                        let looks_like_password_prompt =
+                            (lower.contains("password") && (lower.contains(":") || lower.contains("for ")))
+                            || (lower.contains("contraseña") && lower.contains(":"))
+                            || (lower.contains("passphrase") && (lower.contains(":") || lower.contains("for ")))
+                            || lower.contains("authentication token")
+                            || lower.contains("[sudo]");
+                        if looks_like_password_prompt {
+                            tab.sensitive_input = true;
+                            tab.suggestion = None;
+                            tab.line.clear();
+                        }
                         tab.term.advance_bytes(&chunk);
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -394,6 +430,36 @@ impl GlyphApp {
             self.color_open = false;
         } else if self.show_settings {
             self.show_settings = false;
+        }
+    }
+
+    fn handle_window_resize(&mut self, ctx: &egui::Context) {
+        // Manual resize for frameless window (needed on X11)
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos())) else { return; };
+        let rect = ctx.screen_rect();
+        let margin = 6.0;
+        let left = pos.x - rect.left() <= margin;
+        let right = rect.right() - pos.x <= margin;
+        let top = pos.y - rect.top() <= margin;
+        let bottom = rect.bottom() - pos.y <= margin;
+
+        let (dir, cursor) = match (left, right, top, bottom) {
+            (true, _, true, _) => (Some(egui::viewport::ResizeDirection::NorthWest), egui::CursorIcon::ResizeNwSe),
+            (_, true, true, _) => (Some(egui::viewport::ResizeDirection::NorthEast), egui::CursorIcon::ResizeNeSw),
+            (true, _, _, true) => (Some(egui::viewport::ResizeDirection::SouthWest), egui::CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (Some(egui::viewport::ResizeDirection::SouthEast), egui::CursorIcon::ResizeNwSe),
+            (true, _, _, _) => (Some(egui::viewport::ResizeDirection::West), egui::CursorIcon::ResizeHorizontal),
+            (_, true, _, _) => (Some(egui::viewport::ResizeDirection::East), egui::CursorIcon::ResizeHorizontal),
+            (_, _, true, _) => (Some(egui::viewport::ResizeDirection::North), egui::CursorIcon::ResizeVertical),
+            (_, _, _, true) => (Some(egui::viewport::ResizeDirection::South), egui::CursorIcon::ResizeVertical),
+            _ => (None, egui::CursorIcon::Default),
+        };
+
+        if let Some(dir) = dir {
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
         }
     }
 
@@ -679,6 +745,9 @@ impl GlyphApp {
                 let tab = self.active_tab_mut();
                 tab.sel_start = None;
                 tab.sel_end = None;
+                if text_to_send.contains('\u{03}') || text_to_send.contains('\u{04}') {
+                    tab.sensitive_input = false;
+                }
             }
             if text_to_send.contains('\r') || text_to_send == "\r" {
                 let line = self.active_tab().line.clone();
@@ -1805,6 +1874,7 @@ impl eframe::App for GlyphApp {
         self.render_terminal(ctx);
         self.render_modals(ctx);
         self.render_toast(ctx);
+        self.handle_window_resize(ctx);
 
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
@@ -1995,6 +2065,38 @@ fn window_control_button(
         WindowControl::Maximize => "Maximizar / Restaurar",
         WindowControl::Close => "Cerrar",
     })
+}
+
+fn is_sensitive_command(cmd: &str) -> bool {
+    let l = cmd.to_lowercase();
+    // Direct secret/password entry patterns
+    let sensitive_prefixes = [
+        "sudo -s", "sudo su", "su ", "su\n", "passwd", "sshpass ",
+        "mysql ", "psql ", "redis-cli -a", "gpg --passphrase",
+    ];
+    if sensitive_prefixes.iter().any(|p| l.starts_with(p)) {
+        // allow normal sudo command recording? no, the password is entered later; command itself is fine
+        // but keep only obvious sensitive commands
+    }
+
+    // Never store commands that likely contain secrets/tokens/passwords inline
+    let patterns = [
+        "password=", "passwd=", "pwd=", "token=", "secret=", "api_key=", "apikey=",
+        "access_key=", "private_key=", "client_secret=", "authorization:",
+        "bearer ", "ghp_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "akia",
+        "aws_secret", "-----begin ", "ssh-rsa aaa", "export aws_", "export github_token",
+        "export token", "export secret", "export password",
+    ];
+    if patterns.iter().any(|p| l.contains(p)) {
+        return true;
+    }
+
+    // Avoid storing obvious private key material / multiline-looking secrets
+    if cmd.contains("BEGIN RSA PRIVATE KEY") || cmd.contains("BEGIN OPENSSH PRIVATE KEY") {
+        return true;
+    }
+
+    false
 }
 
 fn short_cwd_name(path: &str) -> String {
@@ -2426,6 +2528,15 @@ mod tests {
         t.advance_bytes(b"hello\r\nworld");
         let text = selected_text(&t, CellPos { row: 0, col: 1 }, CellPos { row: 1, col: 2 });
         assert_eq!(text, "ello\nwor");
+    }
+
+    #[test]
+    fn sensitive_command_detection() {
+        assert!(is_sensitive_command("export GITHUB_TOKEN=abc123"));
+        assert!(is_sensitive_command("curl -H 'Authorization: Bearer abc'"));
+        assert!(is_sensitive_command("echo password=hunter2"));
+        assert!(!is_sensitive_command("ls -la"));
+        assert!(!is_sensitive_command("sudo apt update"));
     }
 
     #[test]
