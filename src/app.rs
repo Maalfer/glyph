@@ -936,6 +936,9 @@ pub struct GlyphApp {
     dock_icon_frames: u32,
     glyph_prompt: bool,
     prompt_style: String,
+    /// Set when a PTY produced output this frame; drives event-driven
+    /// repaints so idle windows do not render at 60 FPS.
+    pty_activity: bool,
 }
 
 impl GlyphApp {
@@ -954,7 +957,7 @@ impl GlyphApp {
             }
         }
         init_commands(collect_commands());
-        Self {
+        let app = Self {
             tabs: vec![first],
             active: 0,
             font_size: cfg.font_size,
@@ -992,6 +995,21 @@ impl GlyphApp {
             dock_icon_frames: 0,
             glyph_prompt: cfg.glyph_prompt,
             prompt_style: cfg.prompt_style.clone(),
+            pty_activity: false,
+        };
+        for tab in &app.tabs {
+            for pane in &tab.panes {
+                app.wire_pty_wake(&pane.pty);
+            }
+        }
+        app
+    }
+
+    /// Wake the UI thread whenever a PTY produces output so the app can sleep
+    /// between frames while staying responsive to shell output.
+    fn wire_pty_wake(&self, pty: &PtyHandle) {
+        if let Some(ctx) = self.ctx.clone() {
+            pty.set_wake(move || ctx.request_repaint());
         }
     }
 
@@ -1096,6 +1114,8 @@ impl GlyphApp {
                 };
                 self.tabs[self.active].panes.push(Pane::new(new_id, pty, cols, rows, &theme));
                 self.tabs[self.active].active_pane_id = new_id;
+                let pane = self.tabs[self.active].panes.last().unwrap();
+                self.wire_pty_wake(&pane.pty);
                 self.set_status(if vertical { "Panel dividido (columnas)" } else { "Panel dividido (filas)" });
             }
             Err(e) => self.set_status(format!("No se pudo dividir: {e}")),
@@ -1135,6 +1155,7 @@ impl GlyphApp {
         };
         match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
             Ok(pty) => {
+                self.wire_pty_wake(&pty);
                 let index = self.tabs.len();
                 let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
@@ -1220,12 +1241,14 @@ impl GlyphApp {
     fn drain_ptys(&mut self) -> bool {
         let mut dead = Vec::new();
         let mut dead_panes: Vec<usize> = Vec::new();
+        let mut got_output = false;
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             for pane in tab.panes.iter_mut() {
                 let mut disconnected = false;
                 loop {
                     match pane.pty.rx.try_recv() {
                         Ok(chunk) => {
+                            got_output = true;
                             if pane.term.alt_screen.is_none()
                                 && chunk.len() <= 8192
                                 && looks_like_password_prompt(&chunk)
@@ -1278,6 +1301,7 @@ impl GlyphApp {
             }
             self.set_status("Un proceso de pestaña/panel terminó".to_string());
         }
+        self.pty_activity = got_output;
         self.refresh_tab_titles();
         self.active_pane_mut().update_suggestion();
         true
@@ -3495,7 +3519,17 @@ impl eframe::App for GlyphApp {
         self.handle_window_resize(ctx);
         self.sync_window_state(ctx);
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // Event-driven rendering: when a PTY produced output during this
+        // frame, repaint immediately so output bursts land without lag (the
+        // PTY reader's wake callback also triggers repaints while idle).
+        // Otherwise drop to a low-frequency safety tick (covers e.g. the
+        // 150 ms synchronized-output expiry) instead of the previous fixed
+        // 60 FPS loop, which kept CPU/GPU usage high even when idle.
+        if std::mem::take(&mut self.pty_activity) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

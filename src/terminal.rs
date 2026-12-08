@@ -2406,4 +2406,65 @@ mod tests {
         let row2 = &t2.visible_lines()[0].0;
         assert!(row2.iter().all(|c| c.width == 1));
     }
+
+    // Reproduces apt's fancy progress (Dpkg::Progress-Fancy) byte stream:
+    // DECSTBM reserves the last row for the bar, dpkg "Setting up" lines scroll
+    // above it, and the bar is redrawn in place via CUP + DECSC/DECRC.
+    #[test]
+    fn apt_fancy_progress_keeps_bar_on_last_row() {
+        let cols = 80usize;
+        let rows = 10usize;
+        let mut t = Terminal::new(cols, rows);
+
+        let progress_str_len = "Progress: [ XX%]".len();
+        let bar_total = cols - 4 - progress_str_len; // apt: columns - padding(4) - len(progress)
+        let bar_size = bar_total - 2; // without "[" and "]"
+
+        // SetupTerminalScrollArea: "\n", DECSC, DECSTBM 0;rows-1, DECRC, CUU 1
+        let mut buf = format!("\n\x1b7\x1b[0;{}r\x1b8\x1b[1A", rows - 1).into_bytes();
+
+        for i in 0..25u32 {
+            // dpkg status line relayed by apt (ONLCR turns LF into CRLF)
+            buf.extend_from_slice(format!("Setting up pkg{} (1.0-1)...\r\n", i).as_bytes());
+            // apt DrawStatusLine
+            let pct = i * 4;
+            let done = ((pct as f32 / 100.0) * bar_size as f32).floor() as usize;
+            let bar = format!(
+                "[{}{}]",
+                "█".repeat(done),
+                "░".repeat(bar_size - done)
+            );
+            buf.extend_from_slice(
+                format!(
+                    "\x1b7\x1b[{};0f\x1b[42m\x1b[30mProgress: [{:3}%]\x1b[49m\x1b[39m {} \x1b8",
+                    rows, pct, bar
+                )
+                .as_bytes(),
+            );
+        }
+        t.advance_bytes(&buf);
+
+        let lines = t.visible_lines();
+        for (r, (cells, _)) in lines.iter().enumerate() {
+            let s: String = cells.iter().map(|c| c.c).collect();
+            println!("row {:2}: {}", r, s.trim_end());
+            if r < rows - 1 {
+                assert!(
+                    !s.contains('█') && !s.contains("Progress"),
+                    "row {r} leaked progress bar content: {s:?}"
+                );
+            }
+        }
+        let last: String = lines[rows - 1].0.iter().map(|c| c.c).collect();
+        assert!(
+            last.starts_with("Progress: [ 96%]"),
+            "last row must hold the live bar, got: {last:?}"
+        );
+        // The very last dpkg line scrolled up into the region
+        let row7: String = lines[rows - 3].0.iter().map(|c| c.c).collect();
+        assert!(
+            row7.starts_with("Setting up pkg24"),
+            "latest Setting up line should sit right above the bar, got: {row7:?}"
+        );
+    }
 }

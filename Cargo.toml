@@ -43,7 +43,10 @@ objc2-quartz-core = { version = "0.2.2", default-features = false, features = [
 ] }
 raw-window-handle = "0.6"
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
+# Not target-gated: the build script references the crate unconditionally
+# (the runtime CARGO_CFG_TARGET_OS gate skips it on non-Windows targets),
+# and winresource supports building on Linux/macOS hosts for cross-compiles.
 winresource = "0.1"
 
 [profile.release]
