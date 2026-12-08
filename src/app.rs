@@ -1913,7 +1913,7 @@ impl GlyphApp {
                                 ui.add(
                                     TextEdit::singleline(&mut self.startup_dir_edit)
                                         .desired_width(300.0)
-                                        .hint_text("/home/usuario/proyectos"),
+                                        .hint_text("Opcional · ej: /home/tu-usuario/proyectos"),
                                 );
                                 if ui.button("Aplicar").clicked() {
                                     let p = self.startup_dir_edit.trim().to_string();
@@ -1949,7 +1949,7 @@ impl GlyphApp {
                                 ui.add(
                                     TextEdit::singleline(&mut self.shell_command_edit)
                                         .desired_width(300.0)
-                                        .hint_text("/usr/bin/fish"),
+                                        .hint_text("Opcional · ej: /usr/bin/fish"),
                                 );
                                 if ui.button("Aplicar").clicked() {
                                     let p = self.shell_command_edit.trim().to_string();
