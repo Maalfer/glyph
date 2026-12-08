@@ -94,10 +94,14 @@ jobs:
           </plist>
           EOF
           sed -i '' 's/^          //' "$APP_BUNDLE/Contents/Info.plist"
+          # Ad-hoc sign the bundle: Homebrew quarantines cask downloads and
+          # Gatekeeper SIGKILLs an unsigned bundle on first launch.
+          codesign --force --deep --sign - "$APP_BUNDLE"
+
           mkdir -p dmgroot
           cp -R "$APP_BUNDLE" dmgroot/
           ln -s /Applications dmgroot/Applications
-          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-arm64.dmg"
+          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-universal.dmg"
 
           # Per-arch tarballs consumed by the Homebrew formula
           tar -czf "dist/${APP_NAME}-${VERSION}-macos-arm64.tar.gz" -C "$(dirname "${BIN_ARM}")" "${BIN_NAME}"
