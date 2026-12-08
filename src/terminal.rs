@@ -468,6 +468,23 @@ impl Terminal {
         self.dirty = true;
     }
 
+    pub fn clear(&mut self) {
+        self.screen = vec![vec![Cell::default(); self.cols]; self.rows];
+        self.scrollback.clear();
+        self.cursor.row = 0;
+        self.cursor.col = 0;
+        self.wrap_pending = false;
+        self.scroll_offset = 0;
+        self.dirty = true;
+        // Keep current style defaults/theme colors by repainting defaults
+        for row in self.screen.iter_mut() {
+            for cell in row.iter_mut() {
+                cell.fg = self.default_fg;
+                cell.bg = self.default_bg;
+            }
+        }
+    }
+
     pub fn visible_lines(&self) -> Vec<(Vec<Cell>, bool)> {
         // returns (line, is_current_cursor_line)
         let mut out = Vec::with_capacity(self.rows);

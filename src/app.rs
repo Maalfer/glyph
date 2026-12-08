@@ -963,8 +963,9 @@ impl GlyphApp {
                 self.measure_cell(ui);
                 let avail = ui.available_size();
                 let cell_pad = 6.0_f32;
-                let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
-                let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
+                // Use round instead of floor to reduce slack on right/bottom
+                let cols = ((avail.x / self.cell_w).round() as usize).max(10);
+                let rows = ((avail.y / self.cell_h).round() as usize).max(4);
 
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
@@ -1049,7 +1050,8 @@ impl GlyphApp {
                 let mut ctx_copy = false;
                 let mut ctx_paste = false;
                 let mut ctx_select_all = false;
-                let mut ctx_clear = false;
+                let mut ctx_clear_selection = false;
+                let mut ctx_clear_terminal = false;
                 response.context_menu(|ui| {
                     ui.set_min_width(180.0);
                     if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
@@ -1066,7 +1068,11 @@ impl GlyphApp {
                         ui.close_menu();
                     }
                     if ui.button("Limpiar selección").clicked() {
-                        ctx_clear = true;
+                        ctx_clear_selection = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Limpiar").clicked() {
+                        ctx_clear_terminal = true;
                         ui.close_menu();
                     }
                 });
@@ -1103,8 +1109,14 @@ impl GlyphApp {
                         col: last_col,
                     });
                 }
-                if ctx_clear {
+                if ctx_clear_selection {
                     let tab = self.active_tab_mut();
+                    tab.sel_start = None;
+                    tab.sel_end = None;
+                }
+                if ctx_clear_terminal {
+                    let tab = self.active_tab_mut();
+                    tab.term.clear();
                     tab.sel_start = None;
                     tab.sel_end = None;
                 }
@@ -1474,7 +1486,6 @@ impl GlyphApp {
             .backdrop_color(Color32::from_black_alpha(140))
             .show(ctx, |ui| {
                 ui.set_min_width(560.0);
-                ui.set_min_height(360.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Ajustes").color(text).strong().size(15.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1568,37 +1579,83 @@ impl GlyphApp {
                     }
                     SettingsTab::Ayuda => {
                         ui.label(RichText::new("Ayuda rápida").color(accent).strong());
-                        ui.add_space(8.0);
-                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        ui.add_space(12.0);
+                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                             ui.group(|ui| {
-                                ui.label(RichText::new("Atajos").color(text).strong());
+                                ui.label(RichText::new("Atajos de teclado").color(text).strong());
+                                ui.add_space(6.0);
                                 let items = [
                                     ("Ctrl+Shift+T", "Nueva pestaña"),
                                     ("Ctrl+Shift+W", "Cerrar pestaña"),
-                                    ("Ctrl+Tab", "Siguiente pestaña"),
-                                    ("Ctrl+Shift+Tab", "Pestaña anterior"),
-                                    ("Alt+1..9", "Ir a pestaña"),
-                                    ("F2 o Ctrl+Shift+R", "Renombrar pestaña"),
-                                    ("Doble clic pestaña", "Renombrar"),
+                                    ("Ctrl+Tab / Ctrl+Shift+Tab", "Cambiar de pestaña"),
+                                    ("Alt+1..9", "Ir a pestaña específica"),
+                                    ("F2 / Ctrl+Shift+R", "Renombrar pestaña"),
+                                    ("Doble clic en pestaña", "Renombrar"),
                                     ("Tab", "Aceptar sugerencia inline"),
-                                    ("↑ / ↓", "Historial de comandos sugeridos"),
-                                    ("Ctrl+Shift+C/V", "Copiar / pegar"),
+                                    ("↑ / ↓", "Historial de comandos"),
+                                    ("Ctrl+Shift+C / V", "Copiar / pegar"),
                                     ("Ctrl+,", "Abrir ajustes"),
+                                    ("Ctrl+= / Ctrl+- / Ctrl+0", "Zoom de fuente"),
+                                    ("Ctrl+scroll", "Zoom continuo"),
+                                ];
+                                ui.columns(2, |cols| {
+                                    for (i, (k, v)) in items.iter().enumerate() {
+                                        let col = if i < items.len() / 2 { &mut cols[0] } else { &mut cols[1] };
+                                        col.horizontal(|ui| {
+                                            ui.label(RichText::new(*k).color(accent).monospace().size(11.5));
+                                            ui.label(RichText::new("—").color(muted));
+                                            ui.label(RichText::new(*v).color(text).size(11.5));
+                                        });
+                                        col.add_space(4.0);
+                                    }
+                                });
+                            });
+                            ui.add_space(12.0);
+                            ui.group(|ui| {
+                                ui.label(RichText::new("Ratón y selección").color(text).strong());
+                                ui.add_space(6.0);
+                                let items = [
+                                    ("Arrastrar", "Seleccionar texto"),
+                                    ("Doble clic", "Renombrar pestaña"),
+                                    ("Clic derecho", "Menú contextual de pestaña"),
+                                    ("Scroll", "Desplazar historial"),
+                                    ("Ctrl+scroll", "Zoom de fuente"),
                                 ];
                                 for (k, v) in items {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(k).color(accent).monospace());
-                                        ui.label(RichText::new("-").color(muted));
-                                        ui.label(RichText::new(v).color(text));
+                                        ui.label(RichText::new(k).color(accent).monospace().size(11.5));
+                                        ui.label(RichText::new("—").color(muted));
+                                        ui.label(RichText::new(v).color(text).size(11.5));
                                     });
+                                    ui.add_space(3.0);
                                 }
                             });
+                            ui.add_space(12.0);
+                            ui.group(|ui| {
+                                ui.label(RichText::new("Sugerencias inline").color(text).strong());
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial y en los ejecutables del PATH.").color(text).size(11.5));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Pulsa Tab para aceptar la sugerencia, o sigue escribiendo para ignorarla.").color(muted).size(11.5));
+                            });
+                            ui.add_space(12.0);
+                            ui.group(|ui| {
+                                ui.label(RichText::new("Personalización").color(text).strong());
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("• Temas: 6 temas predefinidos con colores armónicos").color(text).size(11.5));
+                                ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+=/- o los botones A-/A+").color(text).size(11.5));
+                                ui.label(RichText::new("• Pestañas: renombra y asigna colores personalizados").color(text).size(11.5));
+                                ui.label(RichText::new("• Scrollback: hasta 10.000 líneas de historial").color(text).size(11.5));
+                            });
+                            ui.add_space(12.0);
+                            ui.separator();
                             ui.add_space(8.0);
                             ui.group(|ui| {
                                 ui.label(RichText::new("Autoría").color(text).strong());
-                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(text));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(text).size(11.5));
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("LinkedIn:").color(muted));
+                                    ui.label(RichText::new("LinkedIn:").color(muted).size(11.5));
                                     ui.hyperlink_to("linkedin.com/in/maalfer1", "https://www.linkedin.com/in/maalfer1");
                                 });
                             });
