@@ -22,6 +22,35 @@ fn load_icon() -> Option<eframe::egui::viewport::IconData> {
 fn main() -> Result<()> {
     env_logger::init();
 
+    // Handle CLI flags before spawning any PTY or GUI, so the binary stays
+    // scriptable and testable (e.g. `brew test`).
+    let mut iter = std::env::args().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-V" | "--version" => {
+                println!("glyph-terminal {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "-h" | "--help" => {
+                println!("Glyph Terminal - terminal moderna escrita en Rust");
+                println!();
+                println!("Uso: glyph-terminal [OPCION]");
+                println!();
+                println!("Sin opciones abre la ventana de Glyph Terminal.");
+                println!();
+                println!("Opciones:");
+                println!("  -V, --version  Muestra la version y sale");
+                println!("  -h, --help     Muestra esta ayuda y sale");
+                return Ok(());
+            }
+            other => {
+                eprintln!("Argumento desconocido: {other}");
+                eprintln!("Prueba 'glyph-terminal --help' para ver las opciones disponibles.");
+                std::process::exit(2);
+            }
+        }
+    }
+
     let cols: u16 = 120;
     let rows: u16 = 32;
 
