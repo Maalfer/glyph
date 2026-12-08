@@ -39,17 +39,19 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
             );
         }
         Icon::Close => {
+            let d = 4.0;
+            let st = Stroke::new((1.2 * s).max(1.0), color);
             line(
                 painter,
-                center + vec2(-4.5, -4.5) * s,
-                center + vec2(4.5, 4.5) * s,
-                stroke,
+                center + vec2(-d, -d) * s,
+                center + vec2(d, d) * s,
+                st,
             );
             line(
                 painter,
-                center + vec2(4.5, -4.5) * s,
-                center + vec2(-4.5, 4.5) * s,
-                stroke,
+                center + vec2(d, -d) * s,
+                center + vec2(-d, d) * s,
+                st,
             );
         }
         Icon::Pencil => {
