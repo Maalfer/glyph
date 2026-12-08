@@ -72,10 +72,11 @@ cask "glyph-terminal" do
 
   # The build is ad-hoc signed (no Apple Developer ID yet), so Homebrew's
   # download quarantine would make Gatekeeper block the first launch.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Glyph Terminal.app"],
-                   sudo: false
+  # Remove it after install so the app opens straight away.
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/Glyph Terminal.app"],
+        must_succeed: false
   end
 
   zap trash: "~/Library/Application Support/GlyphTerminal"
