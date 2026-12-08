@@ -428,6 +428,8 @@ pub struct Terminal {
     // OSC 8 hyperlinks
     pub hyperlinks: Vec<String>,
     current_hyperlink: u16,
+    // working directory reported by the shell (OSC 7 / OSC 9;9)
+    pub cwd: Option<String>,
     // pixel size hints for CSI 14t / 16t
     pub cell_pixel_w: u16,
     pub cell_pixel_h: u16,
@@ -446,6 +448,7 @@ impl Terminal {
             cursor: Cursor::default(),
             title: "Glyph Terminal".to_string(),
             has_osc_title: false,
+            cwd: None,
             parser: Parser::new(),
             default_fg: DEFAULT_FG,
             default_bg: DEFAULT_BG,
@@ -905,6 +908,12 @@ impl Terminal {
         self.cursor.clone()
     }
 
+    /// Working directory last reported by the shell via OSC 7 / OSC 9;9
+    /// (the mechanism Windows PowerShell hooks use through ConPTY).
+    pub fn cwd(&self) -> Option<String> {
+        self.cwd.clone()
+    }
+
     /// Zero-clone variant of `visible_lines` for the hot render path.
     /// `None` means a blank row (nothing to paint). Avoids copying the whole
     /// visible grid every frame.
@@ -1169,6 +1178,28 @@ impl<'a> Perform for Performer<'a> {
                     if let Ok(s) = std::str::from_utf8(title) {
                         self.t.title = s.to_string();
                         self.t.has_osc_title = !s.trim().is_empty();
+                    }
+                }
+            }
+            b"7" => {
+                // OSC 7 ; file://host/path — shell reports its working directory
+                if let Some(uri) = params.get(1) {
+                    if let Ok(uri) = std::str::from_utf8(uri) {
+                        if let Some(path) = parse_file_uri(uri) {
+                            self.t.cwd = Some(path);
+                        }
+                    }
+                }
+            }
+            b"9" => {
+                // OSC 9 ; 9 ; path — ConEmu/Windows Terminal cwd notification
+                // (the sequence PowerShell hooks emit on Windows; passes ConPTY)
+                if params.len() >= 3 && params[1] == b"9" {
+                    if let Ok(path) = std::str::from_utf8(params[2]) {
+                        let path = path.trim().trim_matches('"');
+                        if !path.is_empty() {
+                            self.t.cwd = Some(path.to_string());
+                        }
                     }
                 }
             }
@@ -1930,6 +1961,50 @@ impl<'a> Performer<'a> {
     }
 }
 
+/// Parses an OSC 7 `file://` URI into a native filesystem path.
+/// `file:///C:/Users/x` -> `C:\Users\x`, `file://host/share/x` -> `\\host\share\x`.
+fn parse_file_uri(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let idx = rest.find('/')?;
+    let host = &rest[..idx];
+    let path = percent_decode(&rest[idx..]);
+    let body = path.strip_prefix('/').unwrap_or(&path);
+    if body.is_empty() {
+        return None;
+    }
+    let converted = if host.is_empty() || (body.len() >= 2 && body.as_bytes()[1] == b':') {
+        // Local drive path (C:/Users/x), with or without an authority
+        body.to_string()
+    } else {
+        // UNC path: file://server/share/x -> \\server\share\x
+        format!("\\\\{host}\\{body}")
+    };
+    Some(converted.replace('/', "\\"))
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(b) = u8::from_str_radix(
+                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
+                16,
+            )
+            .ok()
+            {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     fn val(b: u8) -> Option<u8> {
         match b {
@@ -1989,6 +2064,52 @@ mod tests {
         assert!(s.starts_with("hello"));
         assert_eq!(t.cursor.col, 5);
         assert_eq!(t.cursor.row, 0);
+    }
+
+    #[test]
+    fn osc9_9_sets_cwd() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"\x1b]9;9;\"C:\\Users\\mario\\proyectos\"\x07");
+        assert_eq!(t.cwd().as_deref(), Some("C:\\Users\\mario\\proyectos"));
+        // Updating on cd: a new sequence replaces the previous one
+        t.advance_bytes(b"\x1b]9;9;C:\\Windows\x1b\\");
+        assert_eq!(t.cwd().as_deref(), Some("C:\\Windows"));
+        assert_eq!(t.title, "Glyph Terminal");
+    }
+
+    #[test]
+    fn osc7_file_uri_sets_cwd() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"\x1b]7;file:///C:/Users/mario%20t%C3%BA\x07");
+        assert_eq!(t.cwd().as_deref(), Some("C:\\Users\\mario tú"));
+        // UNC: file://server/share/x
+        t.advance_bytes(b"\x1b]7;file://server/share/x\x1b\\");
+        assert_eq!(t.cwd().as_deref(), Some("\\\\server\\share\\x"));
+    }
+
+    #[test]
+    fn osc9_4_progress_is_not_cwd() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"\x1b]9;4;1\x07");
+        assert_eq!(t.cwd(), None);
+    }
+
+    #[test]
+    fn file_uri_parsing() {
+        assert_eq!(
+            parse_file_uri("file:///C:/Users/x"),
+            Some("C:\\Users\\x".to_string())
+        );
+        assert_eq!(
+            parse_file_uri("file://DESKTOP/C:/Users/x"),
+            Some("C:\\Users\\x".to_string())
+        );
+        assert_eq!(
+            parse_file_uri("file://server/share/x"),
+            Some("\\\\server\\share\\x".to_string())
+        );
+        assert_eq!(parse_file_uri("http://example.com/x"), None);
+        assert_eq!(parse_file_uri("file:///"), None);
     }
 
     #[test]

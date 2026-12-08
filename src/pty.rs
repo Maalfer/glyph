@@ -183,6 +183,30 @@ impl PtyHandle {
         } else if let Ok(profile) = std::env::var("USERPROFILE") {
             cmd.cwd(profile);
         }
+        // Windows: PowerShell does not emit the OSC 7 / OSC 9;9 working
+        // directory notifications on its own (Windows Terminal needs the same
+        // prompt hook). Inject ours: it chains the user's existing prompt and
+        // only reports cwd, enabling "new tab in current directory".
+        #[cfg(windows)]
+        {
+            let shell_basename = std::path::Path::new(&shell)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let is_powershell = shell_basename == "powershell.exe"
+                || shell_basename == "pwsh.exe"
+                || shell_basename == "pwsh";
+            if is_powershell {
+                if let Some(script) = crate::app::ensure_powershell_cwd_integration() {
+                    cmd.arg("-NoLogo");
+                    cmd.arg("-NoExit");
+                    cmd.arg("-ExecutionPolicy");
+                    cmd.arg("Bypass");
+                    cmd.arg("-Command");
+                    cmd.arg(format!(". '{}'", script.display()));
+                }
+            }
+        }
 
         let child = pair
             .slave
