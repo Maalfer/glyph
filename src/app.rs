@@ -23,6 +23,74 @@ enum SettingsTab {
     Ayuda,
 }
 
+#[derive(Clone, Debug)]
+struct AppConfig {
+    font_size: f32,
+    theme_name: String,
+    max_scrollback: usize,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            font_size: 14.0,
+            theme_name: "Dracula".to_string(),
+            max_scrollback: 5000,
+        }
+    }
+}
+
+fn config_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var("APPDATA").ok()?;
+        return Some(std::path::PathBuf::from(base).join("GlyphTerminal").join("config.conf"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").ok()?;
+        return Some(std::path::PathBuf::from(home).join("Library/Application Support/GlyphTerminal/config.conf"));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        Some(base.join("glyph-terminal").join("config.conf"))
+    }
+}
+
+fn load_config() -> AppConfig {
+    let mut cfg = AppConfig::default();
+    let Some(path) = config_path() else { return cfg; };
+    let Ok(text) = std::fs::read_to_string(path) else { return cfg; };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let Some((k,v)) = line.split_once('=') else { continue; };
+        match k.trim() {
+            "font_size" => if let Ok(v) = v.trim().parse::<f32>() { cfg.font_size = v.clamp(8.0, 32.0); },
+            "theme_name" => { let v = v.trim(); if !v.is_empty() { cfg.theme_name = v.to_string(); } },
+            "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
+            _ => {}
+        }
+    }
+    cfg
+}
+
+fn save_config(cfg: &AppConfig) {
+    let Some(path) = config_path() else { return; };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content = format!(
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\n",
+        cfg.font_size, cfg.theme_name, cfg.max_scrollback
+    );
+    let _ = std::fs::write(path, content);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CellPos {
     row: usize,
@@ -152,10 +220,13 @@ pub struct GlyphApp {
 
 impl GlyphApp {
     pub fn new(cc: &eframe::CreationContext<'_>, pty: PtyHandle, cols: usize, rows: usize) -> Self {
-        let theme = Theme::dracula();
+        let cfg = load_config();
+        let themes = Theme::presets();
+        let theme = themes.iter().find(|t| t.name == cfg.theme_name).cloned().unwrap_or_else(Theme::dracula);
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, &theme);
         let mut first = Tab::new(pty, cols, rows, &theme, 0);
+        first.term.max_scrollback = cfg.max_scrollback;
         if let Some(cwd) = first.pty.cwd() {
             let n = short_cwd_name(&cwd);
             if !n.is_empty() {
@@ -166,11 +237,11 @@ impl GlyphApp {
         Self {
             tabs: vec![first],
             active: 0,
-            font_size: 14.0,
+            font_size: cfg.font_size,
             cell_w: 0.0,
             cell_h: 0.0,
             theme,
-            themes: Theme::presets(),
+            themes,
             show_settings: false,
             settings_tab: SettingsTab::Temas,
             status_message: None,
@@ -200,8 +271,9 @@ impl GlyphApp {
         match PtyHandle::spawn(None, cols as u16, rows as u16) {
             Ok(pty) => {
                 let index = self.tabs.len();
-                self.tabs
-                    .push(Tab::new(pty, cols, rows, &self.theme, index));
+                let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
+                tab.term.max_scrollback = self.active_tab().term.max_scrollback;
+                self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.refresh_tab_titles();
                 self.set_status(format!("Nueva pestaña {}", index + 1));
@@ -243,6 +315,14 @@ impl GlyphApp {
         self.set_status("Pestaña cerrada".to_string());
     }
 
+    fn save_settings(&self) {
+        save_config(&AppConfig {
+            font_size: self.font_size,
+            theme_name: self.theme.name.clone(),
+            max_scrollback: self.active_tab().term.max_scrollback,
+        });
+    }
+
     fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
         self.theme = theme.clone();
         for tab in self.tabs.iter_mut() {
@@ -250,6 +330,7 @@ impl GlyphApp {
         }
         setup_style(ctx, &theme);
         self.set_status(format!("Tema aplicado: {}", theme.name));
+        self.save_settings();
     }
 
     fn drain_ptys(&mut self) -> bool {
@@ -402,14 +483,17 @@ impl GlyphApp {
         if ctrl && !alt {
             if input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals) {
                 self.font_size = (self.font_size + 1.0).min(32.0);
+                self.save_settings();
                 ctx.request_repaint();
             }
             if input.key_pressed(Key::Minus) {
                 self.font_size = (self.font_size - 1.0).max(8.0);
+                self.save_settings();
                 ctx.request_repaint();
             }
             if input.key_pressed(Key::Num0) {
                 self.font_size = 14.0;
+                self.save_settings();
                 ctx.request_repaint();
             }
         }
@@ -973,6 +1057,7 @@ impl GlyphApp {
                     // Ctrl+scroll: zoom de fuente solo en la terminal
                     let factor = if scroll_delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
                     self.font_size = (self.font_size * factor).clamp(8.0, 32.0);
+                    self.save_settings();
                     ui.ctx().request_repaint();
                 } else if scroll_delta > 0.0 {
                     let lines = ((scroll_delta / self.cell_h).ceil() as usize).max(1);
@@ -1544,15 +1629,18 @@ impl GlyphApp {
                             ui.horizontal(|ui| {
                                 if ui.button("A-").clicked() {
                                     self.font_size = (self.font_size - 1.0).max(9.0);
+                                    self.save_settings();
                                     ctx.request_repaint();
                                 }
                                 ui.label(RichText::new(format!("{:.0} px", self.font_size)).color(accent).strong());
                                 if ui.button("A+").clicked() {
                                     self.font_size = (self.font_size + 1.0).min(28.0);
+                                    self.save_settings();
                                     ctx.request_repaint();
                                 }
                                 if ui.button("Restablecer").clicked() {
                                     self.font_size = 14.0;
+                                    self.save_settings();
                                     ctx.request_repaint();
                                 }
                             });
@@ -1571,9 +1659,9 @@ impl GlyphApp {
                             ui.label(RichText::new("Scrollback").color(text));
                             ui.label(RichText::new(format!("Líneas máximas: {}", self.active_tab().term.max_scrollback)).color(muted));
                             ui.horizontal(|ui| {
-                                if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; }
-                                if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; }
-                                if ui.button("10000").clicked() { self.active_tab_mut().term.max_scrollback = 10000; }
+                                if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; self.save_settings(); }
+                                if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; self.save_settings(); }
+                                if ui.button("10000").clicked() { self.active_tab_mut().term.max_scrollback = 10000; self.save_settings(); }
                             });
                         });
                     }
