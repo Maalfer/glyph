@@ -28,6 +28,7 @@ fn main() -> Result<()> {
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")
+        .with_app_id("glyph-terminal")
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([500.0, 300.0])
         .with_decorations(false)
