@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+use std::time::Instant;
+use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +18,30 @@ impl Color {
 
 pub const DEFAULT_FG: Color = Color::rgb(0xd8, 0xde, 0xe9);
 pub const DEFAULT_BG: Color = Color::rgb(0x14, 0x16, 0x1b);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseMode {
+    None,
+    X10,         // ?9
+    Normal,      // ?1000
+    ButtonEvent, // ?1002
+    AnyEvent,    // ?1003
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseEncoding {
+    Default,
+    Utf8,  // ?1005
+    Sgr,   // ?1006
+    Urxvt, // ?1015
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Underline,
+    Bar,
+}
 
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -41,9 +67,9 @@ impl Theme {
         }
     }
 
-    pub fn dark() -> Self {
+    pub fn warp() -> Self {
         Self {
-            name: "Oscuro".into(),
+            name: "Warp".into(),
             fg: Color::rgb(0xe6, 0xe8, 0xeb),
             bg: Color::rgb(0x0b, 0x0d, 0x12),
             panel: Color::rgb(0x12, 0x14, 0x1c),
@@ -98,7 +124,7 @@ impl Theme {
     }
     pub fn presets() -> Vec<Self> {
         vec![
-            Self::dark(),
+            Self::warp(),
             Self::nord(),
             Self::dracula(),
             Self::monokai(),
@@ -151,7 +177,10 @@ pub struct Cell {
     pub dim: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
     pub inverse: bool,
+    pub width: u8,         // 1 = normal, 2 = wide lead, 0 = wide spacer
+    pub hyperlink_id: u16, // 0 = none, 1..=N index + 1 into Terminal::hyperlinks
 }
 
 impl Default for Cell {
@@ -164,7 +193,10 @@ impl Default for Cell {
             dim: false,
             italic: false,
             underline: false,
+            strikethrough: false,
             inverse: false,
+            width: 1,
+            hyperlink_id: 0,
         }
     }
 }
@@ -176,7 +208,6 @@ impl Cell {
             fg = Color::rgb(fg.r / 2, fg.g / 2, fg.b / 2);
         }
         if self.bold {
-            // slight brighten for bold
             fg = Color::rgb(
                 fg.r.saturating_add(20),
                 fg.g.saturating_add(20),
@@ -221,7 +252,9 @@ struct SavedCursor {
     dim: bool,
     italic: bool,
     underline: bool,
+    strikethrough: bool,
     inverse: bool,
+    dec_graphics: bool,
 }
 
 pub struct Terminal {
@@ -232,10 +265,12 @@ pub struct Terminal {
     pub max_scrollback: usize,
     pub cursor: Cursor,
     pub title: String,
+    pub has_osc_title: bool,
     parser: Parser,
     // defaults (theme)
     pub default_fg: Color,
     pub default_bg: Color,
+    pub is_light_theme: bool,
     // current style
     fg: Color,
     bg: Color,
@@ -243,25 +278,51 @@ pub struct Terminal {
     dim: bool,
     italic: bool,
     underline: bool,
+    strikethrough: bool,
     inverse: bool,
     // scroll region
     scroll_top: usize,
     scroll_bottom: usize, // inclusive
     saved: Option<SavedCursor>,
+    saved_alt: Option<SavedCursor>,
     // alternate screen
     pub alt_screen: Option<Vec<Vec<Cell>>>,
     alt_cursor: Option<Cursor>,
     alt_scrollback: Option<VecDeque<Vec<Cell>>>,
     pub application_cursor: bool,
     pub bracketed_paste: bool,
-    // wrap state
+    pub auto_wrap: bool,
+    pub mouse_mode: MouseMode,
+    pub mouse_encoding: MouseEncoding,
+    pub alternate_scroll: bool,
+    pub focus_reporting: bool,
+    pub color_scheme_reporting: bool,
+    pub cursor_shape: CursorShape,
+    pub modify_other_keys: u8,
+    kitty_stack_main: Vec<u16>,
+    kitty_stack_alt: Vec<u16>,
+    // synchronized output (?2026h / ?2026l)
+    pub synchronized_output: bool,
+    sync_snapshot: Option<(Vec<Vec<Cell>>, Cursor, usize, usize)>,
+    sync_started_at: Option<Instant>,
+    // wrap & repeat state
     wrap_pending: bool,
+    last_char: Option<char>,
+    dec_graphics: bool,
     // scrollback view offset (0 = bottom/live)
     pub scroll_offset: usize,
     // dirty flag
     pub dirty: bool,
     // response buffer to send back to PTY
     pub responses: Vec<Vec<u8>>,
+    // OSC 52 clipboard writes to flush to OS clipboard
+    pub clipboard_writes: Vec<String>,
+    // OSC 8 hyperlinks
+    pub hyperlinks: Vec<String>,
+    current_hyperlink: u16,
+    // pixel size hints for CSI 14t / 16t
+    pub cell_pixel_w: u16,
+    pub cell_pixel_h: u16,
 }
 
 impl Terminal {
@@ -276,39 +337,88 @@ impl Terminal {
             max_scrollback: 5000,
             cursor: Cursor::default(),
             title: "Glyph Terminal".to_string(),
+            has_osc_title: false,
             parser: Parser::new(),
             default_fg: DEFAULT_FG,
             default_bg: DEFAULT_BG,
+            is_light_theme: false,
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             bold: false,
             dim: false,
             italic: false,
             underline: false,
+            strikethrough: false,
             inverse: false,
             scroll_top: 0,
             scroll_bottom: rows - 1,
             saved: None,
+            saved_alt: None,
             alt_screen: None,
             alt_cursor: None,
             alt_scrollback: None,
             application_cursor: false,
             bracketed_paste: false,
+            auto_wrap: true,
+            mouse_mode: MouseMode::None,
+            mouse_encoding: MouseEncoding::Default,
+            alternate_scroll: true,
+            focus_reporting: false,
+            color_scheme_reporting: false,
+            cursor_shape: CursorShape::Block,
+            modify_other_keys: 0,
+            kitty_stack_main: Vec::new(),
+            kitty_stack_alt: Vec::new(),
+            synchronized_output: false,
+            sync_snapshot: None,
+            sync_started_at: None,
             wrap_pending: false,
+            last_char: None,
+            dec_graphics: false,
             scroll_offset: 0,
             dirty: true,
             responses: Vec::new(),
+            clipboard_writes: Vec::new(),
+            hyperlinks: Vec::new(),
+            current_hyperlink: 0,
+            cell_pixel_w: 8,
+            cell_pixel_h: 16,
+        }
+    }
+
+    pub fn kitty_flags(&self) -> u16 {
+        if self.alt_screen.is_some() {
+            self.kitty_stack_alt.last().copied().unwrap_or(0)
+        } else {
+            self.kitty_stack_main.last().copied().unwrap_or(0)
+        }
+    }
+
+    fn kitty_stack_mut(&mut self) -> &mut Vec<u16> {
+        if self.alt_screen.is_some() {
+            &mut self.kitty_stack_alt
+        } else {
+            &mut self.kitty_stack_main
         }
     }
 
     pub fn apply_theme(&mut self, theme: &Theme) {
         let old_bg = self.default_bg;
         let old_fg = self.default_fg;
+        let was_light = self.is_light_theme;
         self.default_fg = theme.fg;
         self.default_bg = theme.bg;
-        self.fg = theme.fg;
-        self.bg = theme.bg;
-        // Best-effort: update cells that were using the old defaults so the theme applies visibly.
+        // Relative luminance check to detect light vs dark theme
+        let lum = 0.2126 * (theme.bg.r as f32)
+            + 0.7152 * (theme.bg.g as f32)
+            + 0.0722 * (theme.bg.b as f32);
+        self.is_light_theme = lum > 128.0;
+        if self.fg == old_fg {
+            self.fg = theme.fg;
+        }
+        if self.bg == old_bg {
+            self.bg = theme.bg;
+        }
         for row in self.screen.iter_mut() {
             for cell in row.iter_mut() {
                 if cell.bg == old_bg {
@@ -329,7 +439,64 @@ impl Terminal {
                 }
             }
         }
+        if let Some(ref mut alt) = self.alt_screen {
+            for row in alt.iter_mut() {
+                for cell in row.iter_mut() {
+                    if cell.bg == old_bg {
+                        cell.bg = theme.bg;
+                    }
+                    if cell.fg == old_fg {
+                        cell.fg = theme.fg;
+                    }
+                }
+            }
+        }
+        if self.color_scheme_reporting && self.is_light_theme != was_light {
+            let code = if self.is_light_theme { 2 } else { 1 };
+            self.responses
+                .push(format!("\x1b[?997;{code}n").into_bytes());
+        }
         self.dirty = true;
+    }
+
+    fn blank_cell(&self) -> Cell {
+        Cell {
+            c: ' ',
+            fg: self.default_fg,
+            bg: self.default_bg,
+            bold: false,
+            dim: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            inverse: false,
+            width: 1,
+            hyperlink_id: 0,
+        }
+    }
+
+    fn erase_cell(&self) -> Cell {
+        Cell {
+            c: ' ',
+            fg: self.default_fg,
+            bg: self.bg, // BCE: use current bg
+            bold: false,
+            dim: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            inverse: false,
+            width: 1,
+            hyperlink_id: 0,
+        }
+    }
+
+    fn blank_line(&self) -> Vec<Cell> {
+        vec![self.blank_cell(); self.cols]
+    }
+
+    fn erase_line(&self) -> Vec<Cell> {
+        vec![self.erase_cell(); self.cols]
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -338,18 +505,27 @@ impl Terminal {
         if cols == self.cols && rows == self.rows {
             return;
         }
-        let mut new_screen = vec![vec![Cell::default(); cols]; rows];
+        let blank = self.blank_cell();
+        let mut new_screen = vec![vec![blank; cols]; rows];
         for r in 0..rows.min(self.rows) {
             for c in 0..cols.min(self.cols) {
                 new_screen[r][c] = self.screen[r][c];
             }
+            // Fix wide character cut in half at right edge
+            if cols > 0 && new_screen[r][cols - 1].width == 2 {
+                new_screen[r][cols - 1] = blank;
+            }
         }
         self.screen = new_screen;
         if let Some(ref mut alt) = self.alt_screen {
-            let mut new_alt = vec![vec![Cell::default(); cols]; rows];
+            let old_cols = alt.first().map(|r| r.len()).unwrap_or(0);
+            let mut new_alt = vec![vec![blank; cols]; rows];
             for r in 0..rows.min(alt.len()) {
-                for c in 0..cols.min(alt[0].len()) {
+                for c in 0..cols.min(old_cols) {
                     new_alt[r][c] = alt[r][c];
+                }
+                if cols > 0 && new_alt[r][cols - 1].width == 2 {
+                    new_alt[r][cols - 1] = blank;
                 }
             }
             *alt = new_alt;
@@ -360,10 +536,24 @@ impl Terminal {
         self.scroll_bottom = rows - 1;
         self.cursor.row = self.cursor.row.min(rows - 1);
         self.cursor.col = self.cursor.col.min(cols - 1);
+        self.wrap_pending = false;
+        self.sync_snapshot = None;
+        self.synchronized_output = false;
+        self.sync_started_at = None;
         self.dirty = true;
     }
 
     pub fn advance_bytes(&mut self, bytes: &[u8]) {
+        // Expire stale synchronized output lock if app crashed or hung > 150ms
+        if self.synchronized_output {
+            if let Some(started) = self.sync_started_at {
+                if started.elapsed().as_millis() >= 150 {
+                    self.synchronized_output = false;
+                    self.sync_snapshot = None;
+                    self.sync_started_at = None;
+                }
+            }
+        }
         let mut parser = std::mem::take(&mut self.parser);
         let mut performer = Performer { t: self };
         for b in bytes.iter().copied() {
@@ -373,21 +563,7 @@ impl Terminal {
         self.dirty = true;
     }
 
-    fn blank_line(&self) -> Vec<Cell> {
-        let mut cell = Cell::default();
-        cell.fg = self.default_fg;
-        cell.bg = self.default_bg;
-        vec![cell; self.cols]
-    }
-
-    fn erase_line(&self) -> Vec<Cell> {
-        let mut cell = Cell::default();
-        cell.fg = self.default_fg;
-        cell.bg = self.bg; // use current bg for erase (bce behavior)
-        vec![cell; self.cols]
-    }
-
-    fn current_cell(&self, c: char) -> Cell {
+    fn current_cell(&self, c: char, width: u8) -> Cell {
         Cell {
             c,
             fg: self.fg,
@@ -396,7 +572,10 @@ impl Terminal {
             dim: self.dim,
             italic: self.italic,
             underline: self.underline,
+            strikethrough: self.strikethrough,
             inverse: self.inverse,
+            width,
+            hyperlink_id: self.current_hyperlink,
         }
     }
 
@@ -409,25 +588,36 @@ impl Terminal {
     }
 
     fn scroll_up(&mut self, n: usize) {
+        let region_len = self
+            .scroll_bottom
+            .saturating_sub(self.scroll_top)
+            .saturating_add(1)
+            .min(self.rows);
+        let n = n.min(region_len);
         for _ in 0..n {
             if self.scroll_top == 0 && self.alt_screen.is_none() {
                 let line = self.screen.remove(0);
                 self.scrollback.push_back(line);
                 if self.scrollback.len() > self.max_scrollback {
                     self.scrollback.pop_front();
+                } else if self.scroll_offset > 0 {
+                    self.scroll_offset = (self.scroll_offset + 1).min(self.scrollback.len());
                 }
                 self.screen.push(self.erase_line());
-            } else {
-                // scroll within region
-                if self.scroll_top <= self.scroll_bottom && self.scroll_bottom < self.rows {
-                    self.screen.remove(self.scroll_top);
-                    self.screen.insert(self.scroll_bottom, self.erase_line());
-                }
+            } else if self.scroll_top <= self.scroll_bottom && self.scroll_bottom < self.rows {
+                self.screen.remove(self.scroll_top);
+                self.screen.insert(self.scroll_bottom, self.erase_line());
             }
         }
     }
 
     fn scroll_down(&mut self, n: usize) {
+        let region_len = self
+            .scroll_bottom
+            .saturating_sub(self.scroll_top)
+            .saturating_add(1)
+            .min(self.rows);
+        let n = n.min(region_len);
         for _ in 0..n {
             if self.scroll_top <= self.scroll_bottom && self.scroll_bottom < self.rows {
                 self.screen.remove(self.scroll_bottom);
@@ -436,19 +626,113 @@ impl Terminal {
         }
     }
 
-    fn put_char(&mut self, c: char) {
-        if self.wrap_pending {
-            self.cursor.col = 0;
-            self.newline();
-            self.wrap_pending = false;
+    fn clear_wide_overlap(&mut self, row: usize, col: usize) {
+        if row >= self.rows || col >= self.cols {
+            return;
         }
-        let row = self.cursor.row.min(self.rows - 1);
-        let col = self.cursor.col.min(self.cols - 1);
-        self.screen[row][col] = self.current_cell(c);
-        if self.cursor.col + 1 >= self.cols {
-            self.wrap_pending = true;
+        let cell = self.screen[row][col];
+        if cell.width == 0 && col > 0 {
+            // Overwriting continuation cell -> clear lead cell
+            self.screen[row][col - 1] = self.erase_cell();
+        } else if cell.width == 2 && col + 1 < self.cols {
+            // Overwriting lead cell -> clear continuation cell
+            self.screen[row][col + 1] = self.erase_cell();
+        }
+    }
+
+    fn map_dec_graphics(&self, c: char) -> char {
+        if !self.dec_graphics {
+            return c;
+        }
+        match c {
+            '`' => '◆',
+            'a' => '▒',
+            'f' => '°',
+            'g' => '±',
+            'j' => '┘',
+            'k' => '┐',
+            'l' => '┌',
+            'm' => '└',
+            'n' => '┼',
+            'o' => '⎺',
+            'p' => '⎻',
+            'q' => '─',
+            'r' => '⎼',
+            's' => '⎽',
+            't' => '├',
+            'u' => '┤',
+            'v' => '┴',
+            'w' => '┬',
+            'x' => '│',
+            'y' => '≤',
+            'z' => '≥',
+            '{' => 'π',
+            '|' => '≠',
+            '}' => '£',
+            '~' => '·',
+            _ => c,
+        }
+    }
+
+    fn put_char(&mut self, raw_c: char) {
+        let c = self.map_dec_graphics(raw_c);
+        let w = match c.width() {
+            Some(0) | None => return, // combining marks / variation selectors / format chars
+            Some(w) => w.min(2),
+        };
+        self.last_char = Some(c);
+
+        if w == 2 && self.cols >= 2 {
+            if self.wrap_pending {
+                if self.auto_wrap {
+                    self.cursor.col = 0;
+                    self.newline();
+                }
+                self.wrap_pending = false;
+            } else if self.cursor.col + 1 >= self.cols {
+                if self.auto_wrap {
+                    let row = self.cursor.row.min(self.rows - 1);
+                    let col = self.cursor.col.min(self.cols - 1);
+                    self.clear_wide_overlap(row, col);
+                    self.screen[row][col] = self.erase_cell();
+                    self.cursor.col = 0;
+                    self.newline();
+                } else {
+                    return;
+                }
+            }
+            let row = self.cursor.row.min(self.rows - 1);
+            let col = self.cursor.col.min(self.cols - 2);
+            self.clear_wide_overlap(row, col);
+            self.clear_wide_overlap(row, col + 1);
+            self.screen[row][col] = self.current_cell(c, 2);
+            let mut spacer = self.current_cell(' ', 0);
+            spacer.c = ' ';
+            spacer.width = 0;
+            self.screen[row][col + 1] = spacer;
+            if col + 2 >= self.cols {
+                self.cursor.col = self.cols - 1;
+                self.wrap_pending = self.auto_wrap;
+            } else {
+                self.cursor.col = col + 2;
+            }
         } else {
-            self.cursor.col += 1;
+            if self.wrap_pending {
+                if self.auto_wrap {
+                    self.cursor.col = 0;
+                    self.newline();
+                }
+                self.wrap_pending = false;
+            }
+            let row = self.cursor.row.min(self.rows - 1);
+            let col = self.cursor.col.min(self.cols - 1);
+            self.clear_wide_overlap(row, col);
+            self.screen[row][col] = self.current_cell(c, 1);
+            if col + 1 >= self.cols {
+                self.wrap_pending = self.auto_wrap;
+            } else {
+                self.cursor.col = col + 1;
+            }
         }
     }
 
@@ -469,53 +753,82 @@ impl Terminal {
     }
 
     pub fn clear(&mut self) {
-        self.screen = vec![vec![Cell::default(); self.cols]; self.rows];
+        let blank = self.blank_cell();
+        self.screen = vec![vec![blank; self.cols]; self.rows];
         self.scrollback.clear();
         self.cursor.row = 0;
         self.cursor.col = 0;
         self.wrap_pending = false;
         self.scroll_offset = 0;
         self.dirty = true;
-        // Keep current style defaults/theme colors by repainting defaults
-        for row in self.screen.iter_mut() {
-            for cell in row.iter_mut() {
-                cell.fg = self.default_fg;
-                cell.bg = self.default_bg;
-            }
+    }
+
+    fn sync_active(&self) -> bool {
+        if !self.synchronized_output {
+            return false;
+        }
+        let elapsed_ok = self
+            .sync_started_at
+            .map(|t| t.elapsed().as_millis() < 150)
+            .unwrap_or(false);
+        if !elapsed_ok {
+            return false;
+        }
+        if let Some((_, _, scols, srows)) = self.sync_snapshot {
+            scols == self.cols && srows == self.rows
+        } else {
+            false
         }
     }
 
+    pub fn visible_cursor(&self) -> Cursor {
+        if self.sync_active() {
+            if let Some((_, ref c, _, _)) = self.sync_snapshot {
+                return c.clone();
+            }
+        }
+        self.cursor.clone()
+    }
+
     pub fn visible_lines(&self) -> Vec<(Vec<Cell>, bool)> {
-        // returns (line, is_current_cursor_line)
+        let (active_screen, active_cursor_row) = if self.sync_active() {
+            if let Some((ref snap, ref cur, _, _)) = self.sync_snapshot {
+                (snap, cur.row)
+            } else {
+                (&self.screen, self.cursor.row)
+            }
+        } else {
+            (&self.screen, self.cursor.row)
+        };
+
         let mut out = Vec::with_capacity(self.rows);
         let total_scrollback = self.scrollback.len();
         for i in 0..self.rows {
             let line = if self.scroll_offset > 0 {
-                // compute index from scrollback+screen
                 let global = (total_scrollback + i) as isize - self.scroll_offset as isize;
                 if global < 0 {
-                    Some(self.blank_line())
+                    self.blank_line()
                 } else if (global as usize) < total_scrollback {
-                    Some(self.scrollback[global as usize].clone())
+                    self.scrollback[global as usize].clone()
                 } else {
                     let si = (global as usize) - total_scrollback;
                     if si < self.rows {
-                        Some(self.screen[si].clone())
+                        active_screen[si].clone()
                     } else {
-                        Some(self.blank_line())
+                        self.blank_line()
                     }
                 }
             } else {
-                Some(self.screen[i].clone())
+                active_screen[i].clone()
             };
-            let is_cursor = self.scroll_offset == 0 && i == self.cursor.row;
-            out.push((line.unwrap_or_else(|| self.blank_line()), is_cursor));
+            let is_cursor = self.scroll_offset == 0 && i == active_cursor_row;
+            out.push((line, is_cursor));
         }
         out
     }
 
-    fn save_cursor(&mut self) {
-        self.saved = Some(SavedCursor {
+    fn make_saved_cursor(&self) -> SavedCursor {
+        SavedCursor {
             row: self.cursor.row,
             col: self.cursor.col,
             fg: self.fg,
@@ -524,39 +837,68 @@ impl Terminal {
             dim: self.dim,
             italic: self.italic,
             underline: self.underline,
+            strikethrough: self.strikethrough,
             inverse: self.inverse,
-        });
-    }
-
-    fn restore_cursor(&mut self) {
-        if let Some(s) = self.saved.clone() {
-            self.cursor.row = s.row.min(self.rows.saturating_sub(1));
-            self.cursor.col = s.col.min(self.cols.saturating_sub(1));
-            self.fg = s.fg;
-            self.bg = s.bg;
-            self.bold = s.bold;
-            self.dim = s.dim;
-            self.italic = s.italic;
-            self.underline = s.underline;
-            self.inverse = s.inverse;
-            self.wrap_pending = false;
+            dec_graphics: self.dec_graphics,
         }
     }
 
-    fn enter_alt_screen(&mut self) {
+    fn apply_saved_cursor(&mut self, s: SavedCursor) {
+        self.cursor.row = s.row.min(self.rows.saturating_sub(1));
+        self.cursor.col = s.col.min(self.cols.saturating_sub(1));
+        self.fg = s.fg;
+        self.bg = s.bg;
+        self.bold = s.bold;
+        self.dim = s.dim;
+        self.italic = s.italic;
+        self.underline = s.underline;
+        self.strikethrough = s.strikethrough;
+        self.inverse = s.inverse;
+        self.dec_graphics = s.dec_graphics;
+        self.wrap_pending = false;
+    }
+
+    fn save_cursor(&mut self) {
+        let s = self.make_saved_cursor();
+        if self.alt_screen.is_some() {
+            self.saved_alt = Some(s);
+        } else {
+            self.saved = Some(s);
+        }
+    }
+
+    fn restore_cursor(&mut self) {
+        let s = if self.alt_screen.is_some() {
+            self.saved_alt.clone()
+        } else {
+            self.saved.clone()
+        };
+        if let Some(s) = s {
+            self.apply_saved_cursor(s);
+        }
+    }
+
+    fn enter_alt_screen(&mut self, save_cursor: bool) {
+        if save_cursor {
+            self.saved = Some(self.make_saved_cursor());
+        }
         if self.alt_screen.is_none() {
-            self.alt_screen = Some(self.screen.clone());
+            let blank = self.blank_cell();
+            let old_screen =
+                std::mem::replace(&mut self.screen, vec![vec![blank; self.cols]; self.rows]);
+            self.alt_screen = Some(old_screen);
             self.alt_cursor = Some(self.cursor.clone());
-            self.alt_scrollback = Some(self.scrollback.clone());
-            self.screen = vec![vec![Cell::default(); self.cols]; self.rows];
-            self.scrollback.clear();
+            self.alt_scrollback = Some(std::mem::take(&mut self.scrollback));
             self.cursor.row = 0;
             self.cursor.col = 0;
+            self.scroll_top = 0;
+            self.scroll_bottom = self.rows.saturating_sub(1);
+            self.wrap_pending = false;
             self.scroll_offset = 0;
         }
     }
 
-    fn leave_alt_screen(&mut self) {
+    fn leave_alt_screen(&mut self, restore_cursor: bool) {
         if let Some(screen) = self.alt_screen.take() {
             self.screen = screen;
             if let Some(c) = self.alt_cursor.take() {
@@ -565,7 +907,16 @@ impl Terminal {
             if let Some(sb) = self.alt_scrollback.take() {
                 self.scrollback = sb;
             }
+            self.scroll_top = 0;
+            self.scroll_bottom = self.rows.saturating_sub(1);
+            self.wrap_pending = false;
             self.scroll_offset = 0;
+            self.kitty_stack_alt.clear();
+        }
+        if restore_cursor {
+            if let Some(s) = self.saved.clone() {
+                self.apply_saved_cursor(s);
+            }
         }
     }
 }
@@ -592,6 +943,29 @@ impl<'a> Performer<'a> {
             .map(|v| v as usize)
             .unwrap_or(default)
     }
+
+    fn dec_mode_status(&self, mode: u16) -> u8 {
+        match mode {
+            1 => if self.t.application_cursor { 1 } else { 2 },
+            7 => if self.t.auto_wrap { 1 } else { 2 },
+            12 => 2,
+            25 => if self.t.cursor.visible { 1 } else { 2 },
+            47 | 1047 | 1049 => if self.t.alt_screen.is_some() { 1 } else { 2 },
+            9 => if self.t.mouse_mode == MouseMode::X10 { 1 } else { 2 },
+            1000 => if self.t.mouse_mode == MouseMode::Normal { 1 } else { 2 },
+            1002 => if self.t.mouse_mode == MouseMode::ButtonEvent { 1 } else { 2 },
+            1003 => if self.t.mouse_mode == MouseMode::AnyEvent { 1 } else { 2 },
+            1004 => if self.t.focus_reporting { 1 } else { 2 },
+            1005 => if self.t.mouse_encoding == MouseEncoding::Utf8 { 1 } else { 2 },
+            1006 => if self.t.mouse_encoding == MouseEncoding::Sgr { 1 } else { 2 },
+            1007 => if self.t.alternate_scroll { 1 } else { 2 },
+            1015 => if self.t.mouse_encoding == MouseEncoding::Urxvt { 1 } else { 2 },
+            2004 => if self.t.bracketed_paste { 1 } else { 2 },
+            2026 => if self.t.synchronized_output { 1 } else { 2 },
+            2031 => if self.t.color_scheme_reporting { 1 } else { 2 },
+            _ => 0,
+        }
+    }
 }
 
 impl<'a> Perform for Performer<'a> {
@@ -612,10 +986,14 @@ impl<'a> Perform for Performer<'a> {
             }
             b'\x08' => {
                 // BS
-                self.t.wrap_pending = false;
-                self.t.cursor.col = self.t.cursor.col.saturating_sub(1);
+                if self.t.wrap_pending {
+                    self.t.wrap_pending = false;
+                } else {
+                    self.t.cursor.col = self.t.cursor.col.saturating_sub(1);
+                }
             }
             b'\t' => {
+                self.t.wrap_pending = false;
                 let next = (self.t.cursor.col / 8 + 1) * 8;
                 self.t.cursor.col = next.min(self.t.cols - 1);
             }
@@ -628,17 +1006,74 @@ impl<'a> Perform for Performer<'a> {
     fn put(&mut self, _byte: u8) {}
     fn unhook(&mut self) {}
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
         if params.is_empty() {
             return;
         }
-        // OSC 0;title or OSC 2;title
-        if params[0] == b"0" || params[0] == b"2" {
-            if let Some(title) = params.get(1) {
-                if let Ok(s) = std::str::from_utf8(title) {
-                    self.t.title = s.to_string();
+        let term_seq = if bell_terminated { "\x07" } else { "\x1b\\" };
+        match params[0] {
+            b"0" | b"2" => {
+                if let Some(title) = params.get(1) {
+                    if let Ok(s) = std::str::from_utf8(title) {
+                        self.t.title = s.to_string();
+                        self.t.has_osc_title = !s.trim().is_empty();
+                    }
                 }
             }
+            b"8" => {
+                // OSC 8 ; params ; uri
+                if let Some(uri_bytes) = params.get(2) {
+                    if let Ok(uri) = std::str::from_utf8(uri_bytes) {
+                        if uri.is_empty() {
+                            self.t.current_hyperlink = 0;
+                        } else if self.t.hyperlinks.len() < 4096 {
+                            if let Some(pos) = self.t.hyperlinks.iter().position(|u| u == uri) {
+                                self.t.current_hyperlink = (pos + 1) as u16;
+                            } else {
+                                self.t.hyperlinks.push(uri.to_string());
+                                self.t.current_hyperlink = self.t.hyperlinks.len() as u16;
+                            }
+                        }
+                    }
+                } else {
+                    self.t.current_hyperlink = 0;
+                }
+            }
+            b"10" => {
+                if params.get(1).copied() == Some(b"?".as_slice()) {
+                    let c = self.t.default_fg;
+                    let r = (c.r as u16) * 0x0101;
+                    let g = (c.g as u16) * 0x0101;
+                    let b = (c.b as u16) * 0x0101;
+                    let resp = format!("\x1b]10;rgb:{r:04x}/{g:04x}/{b:04x}{term_seq}");
+                    self.t.responses.push(resp.into_bytes());
+                }
+            }
+            b"11" => {
+                if params.get(1).copied() == Some(b"?".as_slice()) {
+                    let c = self.t.default_bg;
+                    let r = (c.r as u16) * 0x0101;
+                    let g = (c.g as u16) * 0x0101;
+                    let b = (c.b as u16) * 0x0101;
+                    let resp = format!("\x1b]11;rgb:{r:04x}/{g:04x}/{b:04x}{term_seq}");
+                    self.t.responses.push(resp.into_bytes());
+                }
+            }
+            b"52" => {
+                // OSC 52 ; selection ; base64-data (write-only; never respond to '?')
+                if let Some(data) = params.get(2) {
+                    if *data != b"?" && !data.is_empty() && data.len() <= 2 * 1024 * 1024 {
+                        if let Some(decoded) = decode_base64(data) {
+                            if let Ok(text) = String::from_utf8(decoded) {
+                                if !text.is_empty() {
+                                    self.t.clipboard_writes.push(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -647,26 +1082,26 @@ impl<'a> Perform for Performer<'a> {
         let p0 = |idx: usize, def: usize| Self::csi_param0(params, idx, def);
         let private = intermediates.contains(&b'?');
         match action {
-            'A' => {
-                // CUU
+            'A' | 'k' => {
+                // CUU / VPB
                 let n = p(0, 1);
                 self.t.cursor.row = self.t.cursor.row.saturating_sub(n);
                 self.t.wrap_pending = false;
             }
-            'B' => {
-                // CUD
+            'B' | 'e' => {
+                // CUD / VPR
                 let n = p(0, 1);
                 self.t.cursor.row = (self.t.cursor.row + n).min(self.t.rows - 1);
                 self.t.wrap_pending = false;
             }
-            'C' => {
-                // CUF
+            'C' | 'a' => {
+                // CUF / HPR
                 let n = p(0, 1);
                 self.t.cursor.col = (self.t.cursor.col + n).min(self.t.cols - 1);
                 self.t.wrap_pending = false;
             }
-            'D' => {
-                // CUB
+            'D' | 'j' => {
+                // CUB / HPB
                 let n = p(0, 1);
                 self.t.cursor.col = self.t.cursor.col.saturating_sub(n);
                 self.t.wrap_pending = false;
@@ -685,8 +1120,8 @@ impl<'a> Perform for Performer<'a> {
                 self.t.cursor.col = 0;
                 self.t.wrap_pending = false;
             }
-            'G' => {
-                // CHA
+            'G' | '`' => {
+                // CHA / HPA
                 let n = p(0, 1);
                 self.t.cursor.col = n.saturating_sub(1).min(self.t.cols - 1);
                 self.t.wrap_pending = false;
@@ -699,18 +1134,52 @@ impl<'a> Perform for Performer<'a> {
                 self.t.cursor.col = col;
                 self.t.wrap_pending = false;
             }
+            'I' => {
+                // CHT (forward tab stops)
+                let n = p(0, 1);
+                let mut col = self.t.cursor.col;
+                for _ in 0..n {
+                    col = ((col / 8) + 1) * 8;
+                    if col >= self.t.cols - 1 {
+                        col = self.t.cols - 1;
+                        break;
+                    }
+                }
+                self.t.cursor.col = col;
+                self.t.wrap_pending = false;
+            }
+            'Z' => {
+                // CBT (backward tab stops)
+                let n = p(0, 1);
+                let mut col = self.t.cursor.col;
+                for _ in 0..n {
+                    if col == 0 {
+                        break;
+                    }
+                    col = ((col - 1) / 8) * 8;
+                }
+                self.t.cursor.col = col;
+                self.t.wrap_pending = false;
+            }
+            'b' => {
+                // REP (repeat preceding graphic character)
+                if let Some(ch) = self.t.last_char {
+                    let n = p(0, 1).min(self.t.cols * self.t.rows);
+                    for _ in 0..n {
+                        self.t.put_char(ch);
+                    }
+                }
+            }
             'J' => {
                 // ED
                 let mode = p0(0, 0);
-                let row = self.t.cursor.row;
-                let col = self.t.cursor.col;
+                let row = self.t.cursor.row.min(self.t.rows - 1);
+                let col = self.t.cursor.col.min(self.t.cols - 1);
+                let erase = self.t.erase_cell();
                 match mode {
                     0 => {
-                        // clear from cursor to end
                         for c in col..self.t.cols {
-                            let mut cell = self.t.current_cell(' ');
-                            cell.c = ' ';
-                            self.t.screen[row][c] = cell;
+                            self.t.screen[row][c] = erase;
                         }
                         for r in (row + 1)..self.t.rows {
                             self.t.screen[r] = self.t.erase_line();
@@ -720,10 +1189,8 @@ impl<'a> Perform for Performer<'a> {
                         for r in 0..row {
                             self.t.screen[r] = self.t.erase_line();
                         }
-                        for c in 0..=col.min(self.t.cols - 1) {
-                            let mut cell = self.t.current_cell(' ');
-                            cell.c = ' ';
-                            self.t.screen[row][c] = cell;
+                        for c in 0..=col {
+                            self.t.screen[row][c] = erase;
                         }
                     }
                     2 | 3 => {
@@ -736,41 +1203,52 @@ impl<'a> Perform for Performer<'a> {
                     }
                     _ => {}
                 }
+                self.t.wrap_pending = false;
             }
             'K' => {
                 // EL
                 let mode = p0(0, 0);
-                let row = self.t.cursor.row;
-                let col = self.t.cursor.col;
-                let blank = |t: &Terminal| {
-                    let mut c = t.current_cell(' ');
-                    c.c = ' ';
-                    c
-                };
+                let row = self.t.cursor.row.min(self.t.rows - 1);
+                let col = self.t.cursor.col.min(self.t.cols - 1);
+                let erase = self.t.erase_cell();
                 match mode {
                     0 => {
                         for c in col..self.t.cols {
-                            self.t.screen[row][c] = blank(self.t);
+                            self.t.screen[row][c] = erase;
                         }
                     }
                     1 => {
-                        for c in 0..=col.min(self.t.cols - 1) {
-                            self.t.screen[row][c] = blank(self.t);
+                        for c in 0..=col {
+                            self.t.screen[row][c] = erase;
                         }
                     }
                     2 => {
                         for c in 0..self.t.cols {
-                            self.t.screen[row][c] = blank(self.t);
+                            self.t.screen[row][c] = erase;
                         }
                     }
                     _ => {}
                 }
             }
+            'X' => {
+                // ECH (erase n chars at cursor without moving cursor)
+                let n = p(0, 1);
+                let row = self.t.cursor.row.min(self.t.rows - 1);
+                let col = self.t.cursor.col.min(self.t.cols - 1);
+                let erase = self.t.erase_cell();
+                for c in col..(col + n).min(self.t.cols) {
+                    self.t.clear_wide_overlap(row, c);
+                    self.t.screen[row][c] = erase;
+                }
+            }
             'L' => {
                 // IL
-                let n = p(0, 1);
                 let row = self.t.cursor.row;
-                if row >= self.t.scroll_top && row <= self.t.scroll_bottom {
+                if row >= self.t.scroll_top
+                    && row <= self.t.scroll_bottom
+                    && self.t.scroll_bottom < self.t.rows
+                {
+                    let n = p(0, 1).min(self.t.scroll_bottom - row + 1);
                     for _ in 0..n {
                         self.t.screen.remove(self.t.scroll_bottom);
                         self.t.screen.insert(row, self.t.erase_line());
@@ -779,9 +1257,12 @@ impl<'a> Perform for Performer<'a> {
             }
             'M' => {
                 // DL
-                let n = p(0, 1);
                 let row = self.t.cursor.row;
-                if row >= self.t.scroll_top && row <= self.t.scroll_bottom {
+                if row >= self.t.scroll_top
+                    && row <= self.t.scroll_bottom
+                    && self.t.scroll_bottom < self.t.rows
+                {
+                    let n = p(0, 1).min(self.t.scroll_bottom - row + 1);
                     for _ in 0..n {
                         self.t.screen.remove(row);
                         self.t
@@ -792,26 +1273,25 @@ impl<'a> Perform for Performer<'a> {
             }
             'P' => {
                 // DCH
-                let n = p(0, 1);
-                let row = self.t.cursor.row;
-                let col = self.t.cursor.col;
-                for _ in 0..n.min(self.t.cols.saturating_sub(col)) {
+                let row = self.t.cursor.row.min(self.t.rows - 1);
+                let col = self.t.cursor.col.min(self.t.cols - 1);
+                let n = p(0, 1).min(self.t.cols.saturating_sub(col));
+                let erase = self.t.erase_cell();
+                for _ in 0..n {
+                    self.t.clear_wide_overlap(row, col);
                     self.t.screen[row].remove(col);
-                    let mut cell = self.t.current_cell(' ');
-                    cell.c = ' ';
-                    self.t.screen[row].push(cell);
+                    self.t.screen[row].push(erase);
                 }
             }
             '@' => {
                 // ICH
-                let n = p(0, 1);
-                let row = self.t.cursor.row;
-                let col = self.t.cursor.col;
-                for _ in 0..n.min(self.t.cols.saturating_sub(col)) {
+                let row = self.t.cursor.row.min(self.t.rows - 1);
+                let col = self.t.cursor.col.min(self.t.cols - 1);
+                let n = p(0, 1).min(self.t.cols.saturating_sub(col));
+                let erase = self.t.erase_cell();
+                for _ in 0..n {
                     self.t.screen[row].pop();
-                    let mut cell = self.t.current_cell(' ');
-                    cell.c = ' ';
-                    self.t.screen[row].insert(col, cell);
+                    self.t.screen[row].insert(col, erase);
                 }
             }
             'S' => {
@@ -832,75 +1312,272 @@ impl<'a> Perform for Performer<'a> {
             }
             'r' => {
                 // DECSTBM
-                let top = p(0, 1).saturating_sub(1);
-                let bottom = p(1, self.t.rows).saturating_sub(1).min(self.t.rows - 1);
-                if top < bottom {
-                    self.t.scroll_top = top;
-                    self.t.scroll_bottom = bottom;
+                if intermediates.is_empty() {
+                    let top = p(0, 1).saturating_sub(1);
+                    let bottom = p(1, self.t.rows).saturating_sub(1).min(self.t.rows - 1);
+                    if top < bottom {
+                        self.t.scroll_top = top;
+                        self.t.scroll_bottom = bottom;
+                    }
+                    self.t.cursor.row = 0;
+                    self.t.cursor.col = 0;
+                    self.t.wrap_pending = false;
                 }
-                self.t.cursor.row = 0;
-                self.t.cursor.col = 0;
-                self.t.wrap_pending = false;
             }
             'm' => {
-                // SGR
-                self.handle_sgr(params);
+                if intermediates == b">" {
+                    // modifyOtherKeys: CSI > 4 ; level m
+                    if p0(0, 0) == 4 {
+                        self.t.modify_other_keys = p0(1, 0) as u8;
+                    }
+                } else if intermediates.is_empty() {
+                    self.handle_sgr(params);
+                }
             }
             's' => {
-                self.t.save_cursor();
+                if intermediates.is_empty() {
+                    self.t.save_cursor();
+                }
             }
             'u' => {
-                self.t.restore_cursor();
-            }
-            'h' | 'l' => {
-                // modes
-                let set = action == 'h';
-                // collect params
-                let mut vals: Vec<u16> = Vec::new();
-                for group in params.iter() {
-                    for v in group.iter() {
-                        vals.push(*v);
+                match intermediates {
+                    b"?" => {
+                        // Kitty keyboard protocol query
+                        let flags = self.t.kitty_flags();
+                        self.t
+                            .responses
+                            .push(format!("\x1b[?{flags}u").into_bytes());
                     }
-                }
-                for v in vals {
-                    match (private, v) {
-                        (true, 25) => {
-                            self.t.cursor.visible = set;
+                    b">" => {
+                        // Push kitty keyboard flags
+                        let flags = p0(0, 0) as u16;
+                        let stack = self.t.kitty_stack_mut();
+                        if stack.len() >= 64 {
+                            stack.remove(0);
                         }
-                        (true, 1049) | (true, 1047) | (true, 47) => {
-                            if set {
-                                self.t.enter_alt_screen();
-                            } else {
-                                self.t.leave_alt_screen();
+                        stack.push(flags);
+                    }
+                    b"<" => {
+                        // Pop kitty keyboard flags
+                        let count = p(0, 1);
+                        let stack = self.t.kitty_stack_mut();
+                        for _ in 0..count {
+                            if stack.pop().is_none() {
+                                break;
                             }
                         }
-                        (true, 1) => {
-                            self.t.application_cursor = set;
+                    }
+                    b"=" => {
+                        // Set kitty keyboard flags: CSI = flags ; mode u
+                        let flags = p0(0, 0) as u16;
+                        let mode = p(1, 1);
+                        let stack = self.t.kitty_stack_mut();
+                        let cur = stack.last().copied().unwrap_or(0);
+                        let new_flags = match mode {
+                            1 => flags,
+                            2 => cur | flags,
+                            3 => cur & !flags,
+                            _ => cur,
+                        };
+                        if let Some(top) = stack.last_mut() {
+                            *top = new_flags;
+                        } else {
+                            stack.push(new_flags);
                         }
-                        (true, 2004) => {
-                            self.t.bracketed_paste = set;
+                    }
+                    b"" => {
+                        self.t.restore_cursor();
+                    }
+                    _ => {}
+                }
+            }
+            'q' => {
+                if intermediates == b" " {
+                    // DECSCUSR: CSI Ps SP q
+                    self.t.cursor_shape = match p0(0, 0) {
+                        3 | 4 => CursorShape::Underline,
+                        5 | 6 => CursorShape::Bar,
+                        _ => CursorShape::Block,
+                    };
+                } else if intermediates == b">" {
+                    // XTVERSION: CSI > q
+                    let ver = env!("CARGO_PKG_VERSION");
+                    self.t
+                        .responses
+                        .push(format!("\x1bP>|Glyph Terminal {ver}\x1b\\").into_bytes());
+                }
+            }
+            'p' => {
+                if intermediates == b"?$" {
+                    // DECRQM: CSI ? Pd $ p
+                    let mode = p0(0, 0) as u16;
+                    let status = self.dec_mode_status(mode);
+                    self.t
+                        .responses
+                        .push(format!("\x1b[?{mode};{status}$y").into_bytes());
+                }
+            }
+            'h' | 'l' => {
+                if private {
+                    let set = action == 'h';
+                    for group in params.iter() {
+                        for &v in group.iter() {
+                            match v {
+                                1 => self.t.application_cursor = set,
+                                7 => self.t.auto_wrap = set,
+                                9 => {
+                                    self.t.mouse_mode = if set {
+                                        MouseMode::X10
+                                    } else {
+                                        MouseMode::None
+                                    };
+                                }
+                                25 => self.t.cursor.visible = set,
+                                47 | 1047 => {
+                                    if set {
+                                        self.t.enter_alt_screen(false);
+                                    } else {
+                                        self.t.leave_alt_screen(false);
+                                    }
+                                }
+                                1049 => {
+                                    if set {
+                                        self.t.enter_alt_screen(true);
+                                    } else {
+                                        self.t.leave_alt_screen(true);
+                                    }
+                                }
+                                1000 => {
+                                    self.t.mouse_mode = if set {
+                                        MouseMode::Normal
+                                    } else {
+                                        MouseMode::None
+                                    };
+                                }
+                                1002 => {
+                                    self.t.mouse_mode = if set {
+                                        MouseMode::ButtonEvent
+                                    } else {
+                                        MouseMode::None
+                                    };
+                                }
+                                1003 => {
+                                    self.t.mouse_mode = if set {
+                                        MouseMode::AnyEvent
+                                    } else {
+                                        MouseMode::None
+                                    };
+                                }
+                                1004 => self.t.focus_reporting = set,
+                                1005 => {
+                                    self.t.mouse_encoding = if set {
+                                        MouseEncoding::Utf8
+                                    } else {
+                                        MouseEncoding::Default
+                                    };
+                                }
+                                1006 => {
+                                    self.t.mouse_encoding = if set {
+                                        MouseEncoding::Sgr
+                                    } else {
+                                        MouseEncoding::Default
+                                    };
+                                }
+                                1007 => self.t.alternate_scroll = set,
+                                1015 => {
+                                    self.t.mouse_encoding = if set {
+                                        MouseEncoding::Urxvt
+                                    } else {
+                                        MouseEncoding::Default
+                                    };
+                                }
+                                2004 => self.t.bracketed_paste = set,
+                                2026 => {
+                                    if set && !self.t.synchronized_output {
+                                        self.t.sync_snapshot = Some((
+                                            self.t.screen.clone(),
+                                            self.t.cursor.clone(),
+                                            self.t.cols,
+                                            self.t.rows,
+                                        ));
+                                        self.t.synchronized_output = true;
+                                        self.t.sync_started_at = Some(Instant::now());
+                                    } else if !set && self.t.synchronized_output {
+                                        self.t.synchronized_output = false;
+                                        self.t.sync_snapshot = None;
+                                        self.t.sync_started_at = None;
+                                    }
+                                }
+                                2031 => self.t.color_scheme_reporting = set,
+                                _ => {}
+                            }
                         }
-                        (true, 7) => { /* autowrap - ignore, we wrap */ }
-                        (true, 12) => { /* cursor blink */ }
-                        _ => {}
                     }
                 }
             }
             'n' => {
-                // DSR
                 let v = p0(0, 0);
-                if v == 6 {
-                    // cursor position report
-                    let resp = format!("\x1b[{};{}R", self.t.cursor.row + 1, self.t.cursor.col + 1);
+                if private {
+                    match v {
+                        6 => {
+                            let resp = format!(
+                                "\x1b[?{};{}R",
+                                self.t.cursor.row + 1,
+                                self.t.cursor.col + 1
+                            );
+                            self.t.responses.push(resp.into_bytes());
+                        }
+                        996 => {
+                            let code = if self.t.is_light_theme { 2 } else { 1 };
+                            self.t
+                                .responses
+                                .push(format!("\x1b[?997;{code}n").into_bytes());
+                        }
+                        _ => {}
+                    }
+                } else if v == 6 {
+                    let resp =
+                        format!("\x1b[{};{}R", self.t.cursor.row + 1, self.t.cursor.col + 1);
                     self.t.responses.push(resp.into_bytes());
                 } else if v == 5 {
                     self.t.responses.push(b"\x1b[0n".to_vec());
                 }
             }
             'c' => {
-                // DA
-                if !private {
-                    self.t.responses.push(b"\x1b[?6c".to_vec());
+                if intermediates.is_empty() {
+                    // DA1: VT220 with ANSI color
+                    self.t.responses.push(b"\x1b[?62;22c".to_vec());
+                } else if intermediates == b">" {
+                    // DA2
+                    self.t.responses.push(b"\x1b[>0;10;1c".to_vec());
+                }
+            }
+            't' => {
+                if intermediates.is_empty() {
+                    match p0(0, 0) {
+                        14 => {
+                            let w = self.t.cols as u32 * self.t.cell_pixel_w as u32;
+                            let h = self.t.rows as u32 * self.t.cell_pixel_h as u32;
+                            self.t
+                                .responses
+                                .push(format!("\x1b[4;{h};{w}t").into_bytes());
+                        }
+                        16 => {
+                            self.t.responses.push(
+                                format!(
+                                    "\x1b[6;{};{}t",
+                                    self.t.cell_pixel_h, self.t.cell_pixel_w
+                                )
+                                .into_bytes(),
+                            );
+                        }
+                        18 => {
+                            self.t
+                                .responses
+                                .push(format!("\x1b[8;{};{}t", self.t.rows, self.t.cols).into_bytes());
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -918,21 +1595,46 @@ impl<'a> Perform for Performer<'a> {
                 } else {
                     self.t.cursor.row = self.t.cursor.row.saturating_sub(1);
                 }
+                self.t.wrap_pending = false;
             }
             (b"", b'D') => {
                 // IND
+                self.t.wrap_pending = false;
                 self.t.newline();
             }
             (b"", b'E') => {
                 // NEL
+                self.t.wrap_pending = false;
                 self.t.cursor.col = 0;
                 self.t.newline();
             }
+            (b"(", b'0') => {
+                self.t.dec_graphics = true;
+            }
+            (b"(", b'B') => {
+                self.t.dec_graphics = false;
+            }
             (b"", b'c') => {
-                // RIS reset
+                // RIS reset (preserve theme colors & max_scrollback & pixel dims)
                 let cols = self.t.cols;
                 let rows = self.t.rows;
-                *self.t = Terminal::new(cols, rows);
+                let default_fg = self.t.default_fg;
+                let default_bg = self.t.default_bg;
+                let is_light = self.t.is_light_theme;
+                let max_sb = self.t.max_scrollback;
+                let cw = self.t.cell_pixel_w;
+                let ch = self.t.cell_pixel_h;
+                let mut fresh = Terminal::new(cols, rows);
+                fresh.default_fg = default_fg;
+                fresh.default_bg = default_bg;
+                fresh.fg = default_fg;
+                fresh.bg = default_bg;
+                fresh.is_light_theme = is_light;
+                fresh.max_scrollback = max_sb;
+                fresh.cell_pixel_w = cw;
+                fresh.cell_pixel_h = ch;
+                fresh.clear();
+                *self.t = fresh;
             }
             _ => {}
         }
@@ -940,38 +1642,65 @@ impl<'a> Perform for Performer<'a> {
 }
 
 impl<'a> Performer<'a> {
-    fn handle_sgr(&mut self, params: &Params) {
-        // Flatten params
-        let mut vals: Vec<u16> = Vec::new();
-        for group in params.iter() {
-            if group.is_empty() {
-                vals.push(0);
+    fn parse_extended_color(sub: &[u16]) -> Option<Color> {
+        match sub.first().copied() {
+            Some(5) => sub.get(1).map(|&n| ansi_color(n as u8)),
+            Some(2) => {
+                // Colon form may include colorspace ID: [2, cs, r, g, b] or [2, r, g, b]
+                if sub.len() >= 5 {
+                    Some(Color::rgb(sub[2] as u8, sub[3] as u8, sub[4] as u8))
+                } else if sub.len() >= 4 {
+                    Some(Color::rgb(sub[1] as u8, sub[2] as u8, sub[3] as u8))
+                } else {
+                    None
+                }
             }
-            for v in group.iter() {
-                vals.push(*v);
-            }
+            _ => None,
         }
-        if vals.is_empty() {
-            vals.push(0);
+    }
+
+    fn handle_sgr(&mut self, params: &Params) {
+        let groups: Vec<&[u16]> = params.iter().collect();
+        if groups.is_empty() {
+            self.reset_sgr();
+            return;
         }
         let mut i = 0;
-        while i < vals.len() {
-            let v = vals[i];
-            match v {
-                0 => {
-                    self.t.fg = self.t.default_fg;
-                    self.t.bg = self.t.default_bg;
-                    self.t.bold = false;
-                    self.t.dim = false;
-                    self.t.italic = false;
-                    self.t.underline = false;
-                    self.t.inverse = false;
+        while i < groups.len() {
+            let g = groups[i];
+            let v = g.first().copied().unwrap_or(0);
+            if g.len() > 1 {
+                // Colon-separated subparameters (e.g. 38:2::r:g:b, 4:3, 58:2::r:g:b)
+                match v {
+                    4 => {
+                        let sub = g[1];
+                        self.t.underline = sub != 0;
+                    }
+                    38 => {
+                        if let Some(c) = Self::parse_extended_color(&g[1..]) {
+                            self.t.fg = c;
+                        }
+                    }
+                    48 => {
+                        if let Some(c) = Self::parse_extended_color(&g[1..]) {
+                            self.t.bg = c;
+                        }
+                    }
+                    58 => { /* underline color - consume cleanly without corrupting styles */ }
+                    _ => {}
                 }
+                i += 1;
+                continue;
+            }
+
+            match v {
+                0 => self.reset_sgr(),
                 1 => self.t.bold = true,
                 2 => self.t.dim = true,
                 3 => self.t.italic = true,
-                4 => self.t.underline = true,
+                4 | 21 => self.t.underline = true,
                 7 => self.t.inverse = true,
+                9 => self.t.strikethrough = true,
                 22 => {
                     self.t.bold = false;
                     self.t.dim = false;
@@ -979,17 +1708,19 @@ impl<'a> Performer<'a> {
                 23 => self.t.italic = false,
                 24 => self.t.underline = false,
                 27 => self.t.inverse = false,
+                29 => self.t.strikethrough = false,
                 30..=37 => self.t.fg = ansi_color((v - 30) as u8),
                 38 => {
-                    if vals.get(i + 1) == Some(&5) {
-                        if let Some(&n) = vals.get(i + 2) {
+                    let kind = groups.get(i + 1).and_then(|p| p.first().copied());
+                    if kind == Some(5) {
+                        if let Some(n) = groups.get(i + 2).and_then(|p| p.first().copied()) {
                             self.t.fg = ansi_color(n as u8);
                             i += 2;
                         }
-                    } else if vals.get(i + 1) == Some(&2) {
-                        let r = vals.get(i + 2).copied().unwrap_or(0) as u8;
-                        let g = vals.get(i + 3).copied().unwrap_or(0) as u8;
-                        let b = vals.get(i + 4).copied().unwrap_or(0) as u8;
+                    } else if kind == Some(2) {
+                        let r = groups.get(i + 2).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
+                        let g = groups.get(i + 3).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
+                        let b = groups.get(i + 4).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
                         self.t.fg = Color::rgb(r, g, b);
                         i += 4;
                     }
@@ -997,20 +1728,31 @@ impl<'a> Performer<'a> {
                 39 => self.t.fg = self.t.default_fg,
                 40..=47 => self.t.bg = ansi_color((v - 40) as u8),
                 48 => {
-                    if vals.get(i + 1) == Some(&5) {
-                        if let Some(&n) = vals.get(i + 2) {
+                    let kind = groups.get(i + 1).and_then(|p| p.first().copied());
+                    if kind == Some(5) {
+                        if let Some(n) = groups.get(i + 2).and_then(|p| p.first().copied()) {
                             self.t.bg = ansi_color(n as u8);
                             i += 2;
                         }
-                    } else if vals.get(i + 1) == Some(&2) {
-                        let r = vals.get(i + 2).copied().unwrap_or(0) as u8;
-                        let g = vals.get(i + 3).copied().unwrap_or(0) as u8;
-                        let b = vals.get(i + 4).copied().unwrap_or(0) as u8;
+                    } else if kind == Some(2) {
+                        let r = groups.get(i + 2).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
+                        let g = groups.get(i + 3).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
+                        let b = groups.get(i + 4).and_then(|p| p.first().copied()).unwrap_or(0) as u8;
                         self.t.bg = Color::rgb(r, g, b);
                         i += 4;
                     }
                 }
                 49 => self.t.bg = self.t.default_bg,
+                58 => {
+                    // Semicolon underline color: skip params cleanly
+                    let kind = groups.get(i + 1).and_then(|p| p.first().copied());
+                    if kind == Some(5) {
+                        i += 2;
+                    } else if kind == Some(2) {
+                        i += 4;
+                    }
+                }
+                59 => { /* reset underline color */ }
                 90..=97 => self.t.fg = ansi_color((v - 90 + 8) as u8),
                 100..=107 => self.t.bg = ansi_color((v - 100 + 8) as u8),
                 _ => {}
@@ -1018,6 +1760,63 @@ impl<'a> Performer<'a> {
             i += 1;
         }
     }
+
+    fn reset_sgr(&mut self) {
+        self.t.fg = self.t.default_fg;
+        self.t.bg = self.t.default_bg;
+        self.t.bold = false;
+        self.t.dim = false;
+        self.t.italic = false;
+        self.t.underline = false;
+        self.t.strikethrough = false;
+        self.t.inverse = false;
+    }
+}
+
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let filtered: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if filtered.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::with_capacity((filtered.len() * 3) / 4);
+    let mut i = 0;
+    while i < filtered.len() {
+        let b0 = filtered[i];
+        let b1 = *filtered.get(i + 1)?;
+        let b2 = filtered.get(i + 2).copied().unwrap_or(b'=');
+        let b3 = filtered.get(i + 3).copied().unwrap_or(b'=');
+        if b0 == b'=' || b1 == b'=' {
+            return None;
+        }
+        let v0 = val(b0)? as u32;
+        let v1 = val(b1)? as u32;
+        let v2 = if b2 == b'=' { 0 } else { val(b2)? as u32 };
+        let v3 = if b3 == b'=' { 0 } else { val(b3)? as u32 };
+        let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push(((triple >> 16) & 0xff) as u8);
+        if b2 != b'=' {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if b3 != b'=' {
+            out.push((triple & 0xff) as u8);
+        }
+        i += 4;
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1089,5 +1888,89 @@ mod tests {
         t.advance_bytes(b"\x1b[2;3H"); // row 2, col 3 (1-based)
         assert_eq!(t.cursor.row, 1);
         assert_eq!(t.cursor.col, 2);
+    }
+
+    #[test]
+    fn sgr_colon_subparams_and_underline_off() {
+        let mut t = Terminal::new(10, 2);
+        // 38:2::10:20:30m + 4:3m (curly underline) + 4:0m (underline off without full reset)
+        t.advance_bytes(b"\x1b[38:2::10:20:30;4:3mA\x1b[4:0mB");
+        let row = &t.visible_lines()[0].0;
+        assert_eq!(row[0].fg, Color::rgb(10, 20, 30));
+        assert!(row[0].underline);
+        assert!(!row[0].italic);
+        assert_eq!(row[1].fg, Color::rgb(10, 20, 30));
+        assert!(!row[1].underline);
+    }
+
+    #[test]
+    fn modify_other_keys_and_kitty_do_not_corrupt_sgr_or_cursor() {
+        let mut t = Terminal::new(20, 5);
+        t.advance_bytes(b"\x1b[3;5H");
+        t.advance_bytes(b"\x1b[>4;2m\x1b[?u\x1b[>5uA");
+        assert_eq!(t.modify_other_keys, 2);
+        assert_eq!(t.kitty_flags(), 5);
+        // Cursor must stay at row 2, col 4 -> now col 5 after 'A'
+        assert_eq!(t.cursor.row, 2);
+        assert_eq!(t.cursor.col, 5);
+        // A must not be underlined or dimmed by >4;2m
+        let a = t.visible_lines()[2].0[4];
+        assert_eq!(a.c, 'A');
+        assert!(!a.underline);
+        assert!(!a.dim);
+        assert_eq!(t.responses, vec![b"\x1b[?0u".to_vec()]);
+        t.advance_bytes(b"\x1b[<u");
+        assert_eq!(t.kitty_flags(), 0);
+    }
+
+    #[test]
+    fn osc_10_11_and_decrqm_and_osc52() {
+        let mut t = Terminal::new(20, 4);
+        t.apply_theme(&Theme::dracula());
+        t.advance_bytes(b"\x1b]11;?\x07\x1b[?2026$p");
+        assert!(t.responses.iter().any(|r| r.starts_with(b"\x1b]11;rgb:")));
+        assert!(t.responses.iter().any(|r| r == b"\x1b[?2026;2$y"));
+
+        // "hello" in base64 = "aGVsbG8="
+        t.advance_bytes(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(t.clipboard_writes, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn synchronized_output_holds_snapshot_until_end() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"first");
+        t.advance_bytes(b"\x1b[?2026h\x1b[1;1Hsecond");
+        let mid: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert!(mid.starts_with("first"));
+        t.advance_bytes(b"\x1b[?2026l");
+        let after: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert!(after.starts_with("second"));
+    }
+
+    #[test]
+    fn wide_chars_and_variation_selectors_keep_alignment() {
+        let mut t = Terminal::new(10, 2);
+        // Rocket emoji (width 2) + variation selector (width 0) + '|'
+        t.advance_bytes("🚀\u{fe0f}|".as_bytes());
+        let row = &t.visible_lines()[0].0;
+        assert_eq!(row[0].c, '🚀');
+        assert_eq!(row[0].width, 2);
+        assert_eq!(row[1].width, 0);
+        assert_eq!(row[2].c, '|');
+        assert_eq!(t.cursor.col, 3);
+    }
+
+    #[test]
+    fn rep_and_ech_and_erase_clear_attributes() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"\x1b[4;7m-\x1b[3b\x1b[0m\x1b[1;2H\x1b[2X");
+        let row = &t.visible_lines()[0].0;
+        assert_eq!(row[0].c, '-');
+        assert_eq!(row[1].c, ' ');
+        assert!(!row[1].underline);
+        assert!(!row[1].inverse);
+        assert_eq!(row[2].c, ' ');
+        assert_eq!(row[3].c, '-');
     }
 }
