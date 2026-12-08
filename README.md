@@ -2,25 +2,64 @@
   <img src="assets/logo.png" alt="Glyph Terminal logo" width="160" />
 </p>
 
-# Glyph
+<h1 align="center">Glyph</h1>
 
-Terminal moderna en Rust.
+<p align="center">
+  <strong>Terminal moderna para Linux, macOS y Windows, escrita en Rust.</strong>
+</p>
 
-## Capturas
+<p align="center">
+  <a href="https://github.com/Maalfer/glyph/actions/workflows/ci.yml">
+    <img src="https://github.com/Maalfer/glyph/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-apt.yml">
+    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-apt.yml/badge.svg" alt="APT" />
+  </a>
+  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-dmg.yml">
+    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-dmg.yml/badge.svg" alt="DMG" />
+  </a>
+  <a href="https://github.com/Maalfer/glyph/actions/workflows/release-exe.yml">
+    <img src="https://github.com/Maalfer/glyph/actions/workflows/release-exe.yml/badge.svg" alt="EXE" />
+  </a>
+  <a href="https://www.rust-lang.org/">
+    <img src="https://img.shields.io/badge/lang-Rust-DEA584?logo=rust&logoColor=white" alt="Rust" />
+  </a>
+  <img src="https://img.shields.io/badge/plataforma-Linux%20%7C%20macOS%20%7C%20Windows-blue" alt="Linux | macOS | Windows" />
+  <a href="https://github.com/Maalfer/glyph/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Maalfer/glyph" alt="Latest release" />
+  </a>
+</p>
 
-| Temas |
-| --- |
-| ![Temas](screenshots/theme-picker.png) |
+---
+
+## ✨ Características
+
+- 🖥️ **Terminal real** — PTY nativo, shells interactivas de verdad (bash, zsh, fish, PowerShell…).
+- 🗂️ **Pestañas** — múltiples terminales en una ventana, con **colores opcionales por pestaña** para organizar tu trabajo.
+- 🪟 **Splits tipo tmux** — divide la vista horizontal o verticalmente y **arrstra los separadores** para redimensionar.
+- 💡 **Sugerencias inline** — autocompletado de comandos mientras escribes, directamente en el prompt.
+- 🎨 **Temas** — Dracula, Nord, Monokai, Solarized, tema claro y más, con selector visual integrado.
+- ⌨️ **Atajos de teclado** — todo lo importante a un Ctrl+Shift de distancia (ver la tabla de atajos más abajo).
+- 🖱️ **Soporte de ratón para TUIs** — funciona a la perfección con herramientas como *opencode* o *claude code*.
+- 🔒 **Seguro por diseño** — **no guarda contraseñas ni secrets en el historial**.
+
+## 📸 Capturas
 
 | Ventana principal | Color de pestaña |
 | --- | --- |
-| ![Ventana](screenshots/main-window.png) | ![Color de pestaña](screenshots/tab-color.png) |
+| ![Ventana principal](screenshots/main-window.png) | ![Color de pestaña](screenshots/tab-color.png) |
+
+| Selector de temas |
+| --- |
+| ![Selector de temas](screenshots/theme-picker.png) |
 
 *Barra de pestañas de altura completa, colores opcionales por pestaña y controles de ventana integrados.*
 
-## Instalación
+## 📦 Instalación
 
 ### Linux (APT)
+
+Repositorio APT firmado con keyring dedicado:
 
 ```bash
 sudo mkdir -p /usr/share/keyrings
@@ -32,6 +71,8 @@ sudo apt install -y glyph-terminal
 
 ### macOS (Homebrew)
 
+Vía tap oficial:
+
 ```bash
 brew tap Maalfer/glyph https://github.com/Maalfer/glyph
 brew install glyph-terminal
@@ -39,4 +80,59 @@ brew install glyph-terminal
 
 ### Windows (.exe)
 
-Descarga el `.exe` desde [Releases](https://github.com/Maalfer/glyph/releases/latest).
+> [!NOTE]
+> Descarga el instalador `.exe` más reciente desde la página de [Releases](https://github.com/Maalfer/glyph/releases/latest).
+
+## 🛠️ Construir desde código
+
+Requisitos: [Rust](https://rustup.rs/) **stable** (se recomienda la última versión estable).
+
+```bash
+git clone https://github.com/Maalfer/glyph.git
+cd glyph
+cargo build --release
+```
+
+El binario resultante estará en `target/release/`.
+
+## ⌨️ Atajos de teclado
+
+| Atajo | Acción |
+| --- | --- |
+| `Ctrl+Shift+T` | Nueva pestaña |
+| `Ctrl+Shift+W` | Cerrar pestaña |
+| `Ctrl+Tab` | Siguiente pestaña |
+| `Alt+1` … `Alt+9` | Ir a la pestaña N |
+| `Ctrl+Shift+C` | Copiar |
+| `Ctrl+Shift+V` | Pegar |
+| `Ctrl+Shift+R` | Renombrar pestaña |
+| `Ctrl+,` | Abrir ajustes |
+| `Ctrl+Rueda` | Zoom (tamaño de fuente) |
+| Botón **Divisiones** (junto a `+`) | Split horizontal / vertical arrastrable |
+
+## 👤 Autor
+
+<p align="center">
+  <a href="https://www.linkedin.com/in/maalfer1">
+    <img src="https://img.shields.io/badge/LinkedIn-Maalfer-0A66C2?logo=linkedin&logoColor=white" alt="LinkedIn" />
+  </a>
+  <a href="https://github.com/Maalfer">
+    <img src="https://img.shields.io/badge/GitHub-Maalfer-181717?logo=github&logoColor=white" alt="GitHub" />
+  </a>
+</p>
+
+Hecho con 💙 por **[Maalfer](https://www.linkedin.com/in/maalfer1)**.
+
+---
+
+## ⭐ Historial de estrellas
+
+<p align="center">
+  <a href="https://star-history.com/#Maalfer/glyph">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Maalfer/glyph&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Maalfer/glyph&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Maalfer/glyph&type=Date" />
+    </picture>
+  </a>
+</p>
