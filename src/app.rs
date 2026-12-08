@@ -1134,7 +1134,7 @@ impl GlyphApp {
                                     Some(c) if hovered => blend_color(c, panel, 0.80),
                                     Some(c) => blend_color(c, panel, 0.88),
                                     None if active => term_bg,
-                                    None if hovered => Color32::from_white_alpha(10),
+                                    None if hovered => hover_overlay(panel, 10),
                                     None => Color32::TRANSPARENT,
                                 };
                                 ui.painter().rect_filled(rect, 0.0, bg);
@@ -1186,7 +1186,7 @@ impl GlyphApp {
                                         ui.painter().rect_filled(
                                             hover_rect,
                                             5.0,
-                                            Color32::from_white_alpha(18),
+                                            hover_overlay(panel, 18),
                                         );
                                     }
                                     let icon_rect = egui::Rect::from_center_size(
@@ -1274,7 +1274,7 @@ impl GlyphApp {
                                 .allocate_exact_size(egui::vec2(plus_w, bar_h), egui::Sense::click());
                             let plus_hover = plus_resp.hovered();
                             let plus_bg = if plus_hover {
-                                Color32::from_white_alpha(10)
+                                hover_overlay(panel, 10)
                             } else {
                                 Color32::TRANSPARENT
                             };
@@ -1303,9 +1303,12 @@ impl GlyphApp {
                         // Window controls (integrated)
                         let btn_h = ui.available_height();
                         let btn_size = egui::vec2(52.0, btn_h);
-                        let close_resp = window_control_button(ui, btn_size, WindowControl::Close);
-                        let max_resp = window_control_button(ui, btn_size, WindowControl::Maximize);
-                        let min_resp = window_control_button(ui, btn_size, WindowControl::Minimize);
+                        let close_resp =
+                            window_control_button(ui, btn_size, WindowControl::Close, panel, text);
+                        let max_resp =
+                            window_control_button(ui, btn_size, WindowControl::Maximize, panel, text);
+                        let min_resp =
+                            window_control_button(ui, btn_size, WindowControl::Minimize, panel, text);
 
                         if close_resp.clicked() {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1325,7 +1328,7 @@ impl GlyphApp {
                         let hovered = gear_resp.hovered();
                         if hovered {
                             ui.painter()
-                                .rect_filled(gear_rect, 0.0, Color32::from_white_alpha(10));
+                                .rect_filled(gear_rect, 0.0, hover_overlay(panel, 10));
                         }
                         ui.painter().line_segment(
                             [gear_rect.left_top(), gear_rect.left_bottom()],
@@ -2784,24 +2787,25 @@ fn window_control_button(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     kind: WindowControl,
+    panel: Color32,
+    fg: Color32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = resp.hovered();
-    let visuals = ui.visuals();
     let bg = match (kind, hovered) {
         (WindowControl::Close, true) => Color32::from_rgb(0xE8, 0x4B, 0x4B),
-        (_, true) => Color32::from_white_alpha(20),
+        (_, true) => hover_overlay(panel, 24),
         _ => Color32::TRANSPARENT,
     };
-    let fg = match (kind, hovered) {
+    let icon = match (kind, hovered) {
         (WindowControl::Close, true) => Color32::WHITE,
-        _ => visuals.widgets.noninteractive.fg_stroke.color,
+        _ => ensure_contrast(fg, panel, 4.5),
     };
 
     ui.painter().rect_filled(rect, 0.0, bg);
 
     let c = rect.center();
-    let stroke = Stroke::new(1.2, fg);
+    let stroke = Stroke::new(1.2, icon);
     match kind {
         WindowControl::Minimize => {
             ui.painter().line_segment(
@@ -3625,7 +3629,9 @@ fn find_symbol_fonts() -> Vec<String> {
 fn setup_style(ctx: &egui::Context, theme: &Theme) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let mut style = (*ctx.style()).clone();
-    let is_light = theme.name == "Claro";
+    // Detect light themes by their panel luminance, not by name, so themes
+    // like Solarized Light also get light menus, tooltips and hovers.
+    let is_light = is_light_theme(to_color32(theme.panel));
     style.visuals = if is_light {
         egui::Visuals::light()
     } else {
@@ -3715,6 +3721,57 @@ fn settings_tab_button(
 fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+fn relative_luminance(c: Color32) -> f32 {
+    let channel = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (light, dark) = {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        if la >= lb { (la, lb) } else { (lb, la) }
+    };
+    (light + 0.05) / (dark + 0.05)
+}
+
+/// Nudge `fg` toward white (dark backgrounds) or black (light backgrounds)
+/// until it clears a readable contrast against `bg`. Keeps icon strokes such
+/// as the window controls visible on every theme.
+fn ensure_contrast(fg: Color32, bg: Color32, min_ratio: f32) -> Color32 {
+    if contrast_ratio(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let target = if relative_luminance(bg) < 0.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let mut color = fg;
+    for step in 1..=10 {
+        color = blend_color(fg, target, step as f32 * 0.1);
+        if contrast_ratio(color, bg) >= min_ratio {
+            break;
+        }
+    }
+    color
+}
+
+/// Translucent hover fill that works on both dark and light bars.
+fn hover_overlay(bg: Color32, alpha: u8) -> Color32 {
+    if relative_luminance(bg) < 0.5 {
+        Color32::from_white_alpha(alpha)
+    } else {
+        Color32::from_black_alpha(alpha)
+    }
+}
+
+fn is_light_theme(panel: Color32) -> bool {
+    relative_luminance(panel) >= 0.5
 }
 
 #[cfg(test)]
