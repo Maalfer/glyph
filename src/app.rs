@@ -618,11 +618,17 @@ impl GlyphApp {
     }
 
     fn render_tab_bar(&mut self, ctx: &egui::Context) {
+        let panel = to_color32(self.theme.panel);
+        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+        let text = to_color32(self.theme.fg);
+        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
+        let accent = to_color32(self.theme.accent);
         let bar_resp = egui::TopBottomPanel::top("tab_bar")
             .exact_height(52.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(PANEL)
+                    .fill(panel)
                     .inner_margin(egui::Margin::symmetric(14, 9)),
             )
             .show(ctx, |ui| {
@@ -649,7 +655,7 @@ impl GlyphApp {
                                 };
 
                                 let font_id = FontId::monospace(13.0);
-                                let text_color = if active { TEXT } else { MUTED };
+                                let text_color = if active { text } else { muted };
                                 let galley =
                                     ui.painter()
                                         .layout_no_wrap(short, font_id.clone(), text_color);
@@ -669,9 +675,9 @@ impl GlyphApp {
 
                                 // background
                                 let bg = if active {
-                                    blend_color(PANEL_2, tab.color, 0.16)
+                                    blend_color(panel2, tab.color, 0.16)
                                 } else if hovered {
-                                    PANEL_2
+                                    panel2
                                 } else {
                                     Color32::TRANSPARENT
                                 };
@@ -680,7 +686,7 @@ impl GlyphApp {
                                 let border_color = if active {
                                     blend_color(tab.color, Color32::WHITE, 0.15)
                                 } else if hovered {
-                                    BORDER
+                                    border
                                 } else {
                                     Color32::TRANSPARENT
                                 };
@@ -707,7 +713,7 @@ impl GlyphApp {
                                 ui.painter().galley(text_pos, galley, text_color);
 
                                 // action icon inside the tab (right side): only close
-                                let icons_color = if active { TEXT } else { MUTED };
+                                let icons_color = if active { text } else { muted };
                                 let icons_origin = rect.right() - icon_slot - 4.0;
                                 let mut icon_clicked = false;
                                 let slot_rect = egui::Rect::from_min_size(
@@ -795,7 +801,7 @@ impl GlyphApp {
                             ui.painter().rect_stroke(
                                 plus_rect,
                                 8.0,
-                                Stroke::new(1.0_f32, if plus_hover { ACCENT } else { BORDER }),
+                                Stroke::new(1.0_f32, if plus_hover { accent } else { border }),
                                 egui::StrokeKind::Inside,
                             );
                             let plus_icon_rect = egui::Rect::from_center_size(
@@ -806,7 +812,7 @@ impl GlyphApp {
                                 &ui.painter(),
                                 Icon::Plus,
                                 plus_icon_rect,
-                                if plus_hover { ACCENT } else { TEXT },
+                                if plus_hover { accent } else { text },
                             );
                             if plus_resp.on_hover_text("Nueva pestaña (Ctrl+T)").clicked() {
                                 new_tab_clicked = true;
@@ -821,7 +827,7 @@ impl GlyphApp {
                         let mut text = title;
                         let mut g =
                             ui.painter()
-                                .layout_no_wrap(text.clone(), font_id.clone(), MUTED);
+                                .layout_no_wrap(text.clone(), font_id.clone(), muted);
                         if g.size().x > max_w {
                             let mut t: String = text.chars().take(28).collect();
                             loop {
@@ -830,7 +836,7 @@ impl GlyphApp {
                                 g = ui.painter().layout_no_wrap(
                                     cand.clone(),
                                     font_id.clone(),
-                                    MUTED,
+                                    muted,
                                 );
                                 if g.size().x <= max_w || t.is_empty() {
                                     text = cand;
@@ -838,12 +844,12 @@ impl GlyphApp {
                                 }
                             }
                         }
-                        let galley = ui.painter().layout_no_wrap(text, font_id, MUTED);
+                        let galley = ui.painter().layout_no_wrap(text, font_id, muted);
                         let pos = egui::pos2(
                             panel_rect.center().x - galley.size().x * 0.5,
                             panel_rect.center().y - galley.size().y * 0.5,
                         );
-                        ui.painter().galley(pos, galley, MUTED);
+                        ui.painter().galley(pos, galley, muted);
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -885,7 +891,7 @@ impl GlyphApp {
                             &ui.painter(),
                             Icon::Gear,
                             icon_rect,
-                            if hovered { ACCENT } else { TEXT },
+                            if hovered { accent } else { text },
                         );
                         if gear_resp.on_hover_text("Ajustes (Ctrl+,)").clicked() {
                             self.show_settings = !self.show_settings;
@@ -977,7 +983,13 @@ impl GlyphApp {
                 }
 
                 let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
-                let origin = response.rect.min + egui::vec2(cell_pad, cell_pad);
+                // Center the cell grid inside the padded area so leftover
+                // space is distributed evenly on all sides.
+                let grid_w = cols as f32 * self.cell_w;
+                let grid_h = rows as f32 * self.cell_h;
+                let slack_x = ((inner_w - grid_w) * 0.5).max(0.0);
+                let slack_y = ((inner_h - grid_h) * 0.5).max(0.0);
+                let origin = response.rect.min + egui::vec2(cell_pad + slack_x, cell_pad + slack_y);
                 let bg = to_color32(self.theme.bg);
                 painter.rect_filled(response.rect, 8.0, bg);
 
@@ -1252,13 +1264,20 @@ impl GlyphApp {
     }
 
     fn render_tab_modals(&mut self, ctx: &egui::Context) {
+        let panel = to_color32(self.theme.panel);
+        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+        let text = to_color32(self.theme.fg);
+        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
+        let accent = to_color32(self.theme.accent);
+
         let frame = egui::Frame::popup(&ctx.style())
             .fill(to_color32(self.theme.bg))
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .stroke(Stroke::new(1.0_f32, border))
             .inner_margin(egui::Margin::same(14));
 
         if self.rename_open {
-            let mut text = self.rename_text.clone();
+            let mut name_text = self.rename_text.clone();
             let mut action: Option<bool> = None; // Some(true)=aplicar, Some(false)=cancelar
             let mut header_close = false;
             let resp = egui::Modal::new(egui::Id::new("glyph_rename_modal"))
@@ -1269,22 +1288,22 @@ impl GlyphApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Renombrar pestaña")
-                                .color(TEXT)
+                                .color(text)
                                 .strong()
                                 .size(14.0),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            header_close = Self::modal_close_button(ui, MUTED);
+                            header_close = Self::modal_close_button(ui, muted);
                         });
                     });
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new("Nombre visible para esta pestaña")
-                            .color(MUTED)
+                            .color(muted)
                             .size(12.0),
                     );
                     let edit = ui.add(
-                        TextEdit::singleline(&mut text)
+                        TextEdit::singleline(&mut name_text)
                             .desired_width(290.0)
                             .hint_text("Ej: frontend, logs, ssh"),
                     );
@@ -1316,7 +1335,7 @@ impl GlyphApp {
             }
             if let Some(apply) = action {
                 if apply {
-                    let t = text.trim().to_string();
+                    let t = name_text.trim().to_string();
                     if !t.is_empty() {
                         self.tabs[self.active].custom_title = Some(t);
                         self.set_status("Pestaña renombrada".to_string());
@@ -1328,7 +1347,7 @@ impl GlyphApp {
                 }
                 self.rename_open = false;
             } else {
-                self.rename_text = text;
+                self.rename_text = name_text;
             }
         }
 
@@ -1345,18 +1364,18 @@ impl GlyphApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Color de pestaña")
-                                .color(TEXT)
+                                .color(text)
                                 .strong()
                                 .size(14.0),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            header_close = Self::modal_close_button(ui, MUTED);
+                            header_close = Self::modal_close_button(ui, muted);
                         });
                     });
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("Elige un color para la pestaña activa")
-                            .color(MUTED)
+                            .color(muted)
                             .size(12.0),
                     );
                     ui.add_space(8.0);
@@ -1370,7 +1389,7 @@ impl GlyphApp {
                                 ui.painter().rect_stroke(
                                     rect,
                                     6.0,
-                                    Stroke::new(2.0_f32, TEXT),
+                                    Stroke::new(2.0_f32, text),
                                     egui::StrokeKind::Inside,
                                 );
                             }
@@ -1381,7 +1400,7 @@ impl GlyphApp {
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Custom #RRGGBB").color(MUTED));
+                        ui.label(RichText::new("Custom #RRGGBB").color(muted));
                         ui.add(
                             TextEdit::singleline(&mut custom)
                                 .desired_width(120.0)
@@ -1426,15 +1445,22 @@ impl GlyphApp {
     }
 
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        let panel = to_color32(self.theme.panel);
+        let panel2 = blend_color(to_color32(self.theme.panel), to_color32(self.theme.bg), 0.35);
+        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+        let text = to_color32(self.theme.fg);
+        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
+        let accent = to_color32(self.theme.accent);
+
         if !self.show_settings {
             return;
         }
-        let accent = ACCENT;
+        let accent = accent;
         let mut header_close = false;
         let mut close = false;
         let frame = egui::Frame::popup(&ctx.style())
             .fill(to_color32(self.theme.bg))
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .stroke(Stroke::new(1.0_f32, border))
             .inner_margin(egui::Margin::same(14));
         let resp = egui::Modal::new(egui::Id::new("glyph_settings_modal"))
             .frame(frame)
@@ -1443,9 +1469,9 @@ impl GlyphApp {
                 ui.set_min_width(560.0);
                 ui.set_min_height(360.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ajustes").color(TEXT).strong().size(15.0));
+                    ui.label(RichText::new("Ajustes").color(text).strong().size(15.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        header_close = Self::modal_close_button(ui, MUTED);
+                        header_close = Self::modal_close_button(ui, muted);
                     });
                 });
                 ui.add_space(6.0);
@@ -1466,18 +1492,18 @@ impl GlyphApp {
                         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                             for theme in themes.iter() {
                                 let selected = self.theme.name == theme.name;
-                                let mut frame = egui::Frame::group(ui.style()).fill(PANEL).inner_margin(egui::Margin::same(10));
-                                frame = frame.stroke(Stroke::new(1.0_f32, if selected { accent } else { BORDER }));
+                                let mut frame = egui::Frame::group(ui.style()).fill(panel).inner_margin(egui::Margin::same(10));
+                                frame = frame.stroke(Stroke::new(1.0_f32, if selected { accent } else { border }));
                                 frame.show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 28.0), egui::Sense::hover());
                                         ui.painter().rect_filled(rect, 4.0, to_color32(theme.bg));
                                         ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 7.0), egui::vec2(14.0, 4.0)), 1.0, to_color32(theme.accent));
                                         ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 15.0), egui::vec2(22.0, 4.0)), 1.0, to_color32(theme.fg));
-                                        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
+                                        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
                                         ui.vertical(|ui| {
-                                            ui.label(RichText::new(&theme.name).color(TEXT).strong());
-                                            ui.label(RichText::new(theme_description(&theme.name)).color(MUTED).size(12.0));
+                                            ui.label(RichText::new(&theme.name).color(text).strong());
+                                            ui.label(RichText::new(theme_description(&theme.name)).color(muted).size(12.0));
                                         });
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             let btn = if selected { "Activo" } else { "Aplicar" };
@@ -1496,7 +1522,7 @@ impl GlyphApp {
                         ui.label(RichText::new("Apariencia").color(accent).strong());
                         ui.add_space(10.0);
                         ui.group(|ui| {
-                            ui.label(RichText::new("Tamaño de fuente").color(TEXT));
+                            ui.label(RichText::new("Tamaño de fuente").color(text));
                             ui.horizontal(|ui| {
                                 if ui.button("A-").clicked() { self.font_size = (self.font_size - 1.0).max(9.0); }
                                 ui.label(RichText::new(format!("{:.0} px", self.font_size)).color(accent).strong());
@@ -1506,8 +1532,8 @@ impl GlyphApp {
                         });
                         ui.add_space(8.0);
                         ui.group(|ui| {
-                            ui.label(RichText::new("Pestañas").color(TEXT));
-                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla. Usa el botón de color para personalizarla.").color(MUTED));
+                            ui.label(RichText::new("Pestañas").color(text));
+                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla. Usa el botón de color para personalizarla.").color(muted));
                             if ui.button("Abrir gestor de color").clicked() {
                                 self.color_open = true;
                                 self.custom_color = format!("#{:02x}{:02x}{:02x}", self.tabs[self.active].color.r(), self.tabs[self.active].color.g(), self.tabs[self.active].color.b());
@@ -1515,8 +1541,8 @@ impl GlyphApp {
                         });
                         ui.add_space(8.0);
                         ui.group(|ui| {
-                            ui.label(RichText::new("Scrollback").color(TEXT));
-                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_tab().term.max_scrollback)).color(MUTED));
+                            ui.label(RichText::new("Scrollback").color(text));
+                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_tab().term.max_scrollback)).color(muted));
                             ui.horizontal(|ui| {
                                 if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; }
                                 if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; }
@@ -1529,7 +1555,7 @@ impl GlyphApp {
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                             ui.group(|ui| {
-                                ui.label(RichText::new("Atajos").color(TEXT).strong());
+                                ui.label(RichText::new("Atajos").color(text).strong());
                                 let items = [
                                     ("Ctrl+Shift+T", "Nueva pestaña"),
                                     ("Ctrl+Shift+W", "Cerrar pestaña"),
@@ -1546,17 +1572,17 @@ impl GlyphApp {
                                 for (k, v) in items {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(k).color(accent).monospace());
-                                        ui.label(RichText::new("-").color(MUTED));
-                                        ui.label(RichText::new(v).color(TEXT));
+                                        ui.label(RichText::new("-").color(muted));
+                                        ui.label(RichText::new(v).color(text));
                                     });
                                 }
                             });
                             ui.add_space(8.0);
                             ui.group(|ui| {
-                                ui.label(RichText::new("Autoría").color(TEXT).strong());
-                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(TEXT));
+                                ui.label(RichText::new("Autoría").color(text).strong());
+                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(text));
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("LinkedIn:").color(MUTED));
+                                    ui.label(RichText::new("LinkedIn:").color(muted));
                                     ui.hyperlink_to("linkedin.com/in/maalfer1", "https://www.linkedin.com/in/maalfer1");
                                 });
                             });
@@ -1567,7 +1593,7 @@ impl GlyphApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Glyph Terminal v0.2").color(MUTED).size(11.0));
+                    ui.label(RichText::new("Glyph Terminal v0.2").color(muted).size(11.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Cerrar").clicked() { close = true; }
                     });
