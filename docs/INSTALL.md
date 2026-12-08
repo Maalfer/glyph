@@ -54,9 +54,9 @@ brew install glyph-terminal
 Después de publicar el release (cuando existan los `.tar.gz` en Releases):
 
 ```bash
-./scripts/update-homebrew-formula.sh 0.1.20261208103220
+./scripts/update-homebrew-formula.sh 0.1.20261208104135
 git add Formula/glyph-terminal.rb
-git commit -m "chore(brew): update formula sha256 for v0.1.20261208103220"
+git commit -m "chore(brew): update formula sha256 for v0.1.20261208104135"
 git push
 ```
 
@@ -64,7 +64,7 @@ git push
 1. Actualiza versión en `Cargo.toml` y `Formula/glyph-terminal.rb`
 2. Crea tag y push:
 ```bash
-git tag v0.1.20261208103220
+git tag v0.1.20261208104135
 git push origin main --tags
 ```
 3. GitHub Actions generará paquetes y publicará el release + repo APT (gh-pages).

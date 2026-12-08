@@ -69,9 +69,11 @@ jobs:
           mkdir -p "$PKGDIR/usr/share/applications"
           mkdir -p "$PKGDIR/usr/share/doc/${APP_NAME}"
           mkdir -p "$PKGDIR/usr/share/icons/hicolor/512x512/apps"
+          mkdir -p "$PKGDIR/usr/share/pixmaps"
           install -m 0755 "target/release/${BIN_NAME}" "$PKGDIR/usr/bin/${BIN_NAME}"
           install -m 0644 README.md "$PKGDIR/usr/share/doc/${APP_NAME}/README.md"
           install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/pixmaps/${APP_NAME}.png"
           cat > "$PKGDIR/DEBIAN/control" <<EOF
           Package: ${APP_NAME}
           Version: ${VERSION}
@@ -94,9 +96,23 @@ jobs:
           Icon=${APP_NAME}
           Terminal=false
           Type=Application
-          Categories=System;TerminalEmulator;
+          Categories=System;TerminalEmulator;Utility;
+          StartupWMClass=${BIN_NAME}
           EOF
           sed -i 's/^          //' "$PKGDIR/usr/share/applications/${APP_NAME}.desktop"
+          cat > "$PKGDIR/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+          fi
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+          fi
+          exit 0
+          EOF
+          sed -i 's/^          //' "$PKGDIR/DEBIAN/postinst"
+          chmod 0755 "$PKGDIR/DEBIAN/postinst"
           fakeroot dpkg-deb --build "$PKGDIR" "${APP_NAME}_${VERSION}_${ARCH}.deb"
           mkdir -p dist
           mv "${APP_NAME}_${VERSION}_${ARCH}.deb" dist/
