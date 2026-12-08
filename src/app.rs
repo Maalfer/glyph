@@ -216,6 +216,7 @@ pub struct GlyphApp {
     color_open: bool,
     custom_color: String,
     last_viewport_title: String,
+    dragging_window: bool,
 }
 
 impl GlyphApp {
@@ -250,6 +251,7 @@ impl GlyphApp {
             color_open: false,
             custom_color: String::new(),
             last_viewport_title: String::new(),
+            dragging_window: false,
         }
     }
 
@@ -1015,22 +1017,28 @@ impl GlyphApp {
             })
             .response;
 
-        // Allow dragging/maximize by interacting with top bar empty space
+        // Allow dragging/maximize by interacting with top bar empty space.
+        // Send StartDrag only once per gesture to avoid X11 "stuck drag".
         let bar_rect = bar_resp.rect;
-        let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
         let in_bar = pointer_pos.map(|p| bar_rect.contains(p)).unwrap_or(false);
-        let drag_started =
-            ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let is_dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
         let double_clicked = ctx.input(|i| {
             i.pointer
                 .button_double_clicked(egui::PointerButton::Primary)
         });
         let wants_pointer = ctx.wants_pointer_input();
+        if !primary_down {
+            self.dragging_window = false;
+        }
         if in_bar && !wants_pointer {
             if double_clicked {
+                self.dragging_window = false;
                 let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if drag_started {
+            } else if primary_down && is_dragging && !self.dragging_window {
+                self.dragging_window = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
         }
