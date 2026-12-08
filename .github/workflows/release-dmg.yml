@@ -14,6 +14,11 @@ on:
 permissions:
   contents: write
 
+# Avoid piling up queued runs that later get cancelled by GitHub.
+concurrency:
+  group: release-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   APP_NAME: glyph-terminal
@@ -22,6 +27,7 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -42,30 +48,35 @@ jobs:
 
   build-macos:
     needs: prepare
+    runs-on: macos-14
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: macos-13
-            arch: x86_64
-          - runner: macos-14
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build release
+        with:
+          targets: x86_64-apple-darwin
+      - name: Build release (arm64 native)
         run: cargo build --release
-      - name: Package .dmg
+      - name: Build release (x86_64 cross-compile)
+        run: cargo build --release --target x86_64-apple-darwin
+      - name: Package .dmg and .tar.gz
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${{ needs.prepare.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
+          BIN_ARM="target/release/${BIN_NAME}"
+          BIN_X86="target/x86_64-apple-darwin/release/${BIN_NAME}"
+
+          # Universal binary for the .app bundle
+          BIN_UNIVERSAL="target/${BIN_NAME}-universal"
+          lipo -create -output "${BIN_UNIVERSAL}" "${BIN_ARM}" "${BIN_X86}"
+
           APP_BUNDLE="dist/Glyph Terminal.app"
           mkdir -p "$APP_BUNDLE/Contents/MacOS"
           mkdir -p "$APP_BUNDLE/Contents/Resources"
-          cp "target/release/${BIN_NAME}" "$APP_BUNDLE/Contents/MacOS/${BIN_NAME}"
+          cp "${BIN_UNIVERSAL}" "$APP_BUNDLE/Contents/MacOS/${BIN_NAME}"
           cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -82,18 +93,19 @@ jobs:
           </dict>
           </plist>
           EOF
-          sed -i '' 's/^          //' "$APP_BUNDLE/Contents/Info.plist" || sed -i 's/^          //' "$APP_BUNDLE/Contents/Info.plist"
+          sed -i '' 's/^          //' "$APP_BUNDLE/Contents/Info.plist"
           mkdir -p dmgroot
           cp -R "$APP_BUNDLE" dmgroot/
           ln -s /Applications dmgroot/Applications
-          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-${ARCH}.dmg"
-          cp "target/release/${BIN_NAME}" "dist/${APP_NAME}"
-          tar -czf "dist/${APP_NAME}-${VERSION}-macos-${ARCH}.tar.gz" -C dist "${APP_NAME}"
-          rm -f "dist/${APP_NAME}"
+          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-arm64.dmg"
+
+          # Per-arch tarballs consumed by the Homebrew formula
+          tar -czf "dist/${APP_NAME}-${VERSION}-macos-arm64.tar.gz" -C "$(dirname "${BIN_ARM}")" "${BIN_NAME}"
+          tar -czf "dist/${APP_NAME}-${VERSION}-macos-x86_64.tar.gz" -C "$(dirname "${BIN_X86}")" "${BIN_NAME}"
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-artifacts-${{ matrix.arch }}
+          name: macos-artifacts
           path: dist/*
 
   publish-release:
@@ -116,6 +128,6 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            release-artifacts/macos-artifacts-*/*
+            release-artifacts/macos-artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
