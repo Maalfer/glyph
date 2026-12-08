@@ -1394,6 +1394,14 @@ impl GlyphApp {
             self.status_message = None;
             return;
         }
+        // Program the next visual milestone (fade start, fade steps, hide)
+        // so the toast animates without any periodic frame loop.
+        let repaint_in = if elapsed < 2.0 {
+            std::time::Duration::from_secs_f32(2.0 - elapsed)
+        } else {
+            std::time::Duration::from_millis(50)
+        };
+        ctx.request_repaint_after(repaint_in);
         let alpha = if elapsed > 2.0 {
             ((2.5 - elapsed) / 0.5 * 255.0) as u8
         } else {
@@ -3520,15 +3528,23 @@ impl eframe::App for GlyphApp {
         self.sync_window_state(ctx);
 
         // Event-driven rendering: when a PTY produced output during this
-        // frame, repaint immediately so output bursts land without lag (the
-        // PTY reader's wake callback also triggers repaints while idle).
-        // Otherwise drop to a low-frequency safety tick (covers e.g. the
-        // 150 ms synchronized-output expiry) instead of the previous fixed
-        // 60 FPS loop, which kept CPU/GPU usage high even when idle.
+        // frame, coalesce the burst at ~60 FPS for smooth output without
+        // running unbounded (the PTY reader's wake callback triggers frames
+        // as data arrives). While an app holds a synchronized-output lock,
+        // keep a fast tick so the 150 ms expiry is enforced promptly.
+        // When fully idle, NO frames are scheduled at all: input, focus and
+        // PTY events wake the UI on their own, and the status toast programs
+        // its own fade/hide wake-ups (see render_toast). This keeps idle
+        // CPU/GPU use at effectively zero, which matters a lot on software-
+        // rendered setups (VMs without GPU passthrough).
+        let sync_pending = self
+            .tabs
+            .iter()
+            .any(|t| t.panes.iter().any(|p| p.term.synchronized_output));
         if std::mem::take(&mut self.pty_activity) {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if sync_pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
     }
 
