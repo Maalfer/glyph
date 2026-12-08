@@ -210,7 +210,7 @@ impl Tab {
     }
 
     fn update_suggestion(&mut self) {
-        if self.sensitive_input {
+        if self.sensitive_input || self.term.alt_screen.is_some() {
             self.suggestion = None;
             return;
         }
@@ -548,7 +548,7 @@ impl GlyphApp {
                 }
             }
         }
-        if input.key_pressed(Key::F2) || (ctrl && shift && input.key_pressed(Key::R)) {
+        if ctrl && shift && input.key_pressed(Key::R) {
             self.rename_open = true;
             self.rename_text = self.active_tab().display_title();
         }
@@ -576,9 +576,6 @@ impl GlyphApp {
 
     /// Shortcuts owned by the app chrome — never forwarded to the PTY.
     fn is_app_shortcut(key: Key, m: egui::Modifiers) -> bool {
-        if key == Key::F2 {
-            return true;
-        }
         if m.ctrl && m.shift {
             return matches!(key, Key::T | Key::W | Key::R | Key::Tab);
         }
@@ -628,6 +625,9 @@ impl GlyphApp {
         let mut text_to_send = String::new();
         let mut paste_text: Option<String> = None;
         let mut copy_event = false;
+        // Full-screen apps (nano, vim, less, htop...) own the input:
+        // forward everything, no local history/completion features.
+        let in_alt_screen = self.active_tab().term.alt_screen.is_some();
 
         for ev in events {
             match ev {
@@ -659,7 +659,7 @@ impl GlyphApp {
                     if Self::is_app_shortcut(key, modifiers) {
                         continue;
                     }
-                    if key == Key::Tab && !modifiers.ctrl && !modifiers.alt {
+                    if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !in_alt_screen {
                         if self.active_tab().suggestion.is_some() {
                             let tab = self.active_tab_mut();
                             tab.complete_suggestion();
@@ -667,6 +667,7 @@ impl GlyphApp {
                         }
                     }
                     if key == Key::ArrowUp
+                        && !in_alt_screen
                         && !modifiers.ctrl
                         && !modifiers.alt
                         && self.active_tab().line.trim().is_empty()
@@ -676,6 +677,7 @@ impl GlyphApp {
                         }
                     }
                     if key == Key::ArrowDown
+                        && !in_alt_screen
                         && !modifiers.ctrl
                         && !modifiers.alt
                         && self.active_tab().line.trim().is_empty()
@@ -684,7 +686,7 @@ impl GlyphApp {
                             continue;
                         }
                     }
-                    let is_ctrl_combo = modifiers.ctrl && !modifiers.shift;
+                    let is_ctrl_combo = modifiers.ctrl && !modifiers.alt;
                     let is_alt_combo = modifiers.alt;
                     let is_special = matches!(
                         key,
@@ -724,14 +726,22 @@ impl GlyphApp {
                         }
                     }
                 }
+                egui::Event::Cut => {
+                    // Ctrl+X never arrives as a Key event: egui-winit turns it
+                    // into Event::Cut. In a terminal this is ^X (nano: exit).
+                    text_to_send.push('\u{18}');
+                }
                 egui::Event::Paste(text) => paste_text = Some(text),
                 _ => {}
             }
         }
 
-        let copy_pressed =
-            ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::C));
-        if copy_pressed {
+        // egui-winit intercepts Ctrl+C/X/V and delivers Event::Copy/Cut/Paste,
+        // so those Key events never reach us. Disambiguate with modifiers:
+        // Ctrl+C -> ^C (SIGINT), Ctrl+Shift+C -> copy, Ctrl+X -> ^X,
+        // Ctrl+V -> ^V, Ctrl+Shift+V / Shift+Insert -> paste clipboard.
+        let (ctrl_held, shift_held) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+        if copy_event && shift_held {
             let tab = self.active_tab();
             let text = match (tab.sel_start, tab.sel_end) {
                 (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
@@ -740,19 +750,22 @@ impl GlyphApp {
             ctx.copy_text(text);
             self.set_status("Contenido copiado".to_string());
         } else if copy_event {
-            // Some platforms/backends deliver Ctrl+C as Event::Copy.
             // In a terminal, plain Ctrl+C must send SIGINT (ETX, 0x03), not copy.
-            let (ctrl_held, shift_held) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-            if ctrl_held && !shift_held && !text_to_send.contains('\u{03}') {
+            if ctrl_held && !text_to_send.contains('\u{03}') {
                 text_to_send.push('\u{03}');
             }
         }
 
         if let Some(text) = paste_text {
-            let tab = self.active_tab_mut();
-            tab.sel_start = None;
-            tab.sel_end = None;
-            self.send_text(&text);
+            if ctrl_held && !shift_held {
+                // Plain Ctrl+V must reach the app as ^V (nano: page down)
+                self.send_text("\u{16}");
+            } else {
+                let tab = self.active_tab_mut();
+                tab.sel_start = None;
+                tab.sel_end = None;
+                self.send_text(&text);
+            }
         }
 
         if !text_to_send.is_empty() {
@@ -768,27 +781,36 @@ impl GlyphApp {
                     tab.suggestion = None;
                 }
             }
-            if text_to_send.contains('\r') || text_to_send == "\r" {
-                let line = self.active_tab().line.clone();
-                if !line.trim().is_empty() {
-                    self.active_tab_mut().push_input(&line);
+            if self.active_tab().term.alt_screen.is_some() {
+                // Full-screen app owns the input: no local line tracking
+                let tab = self.active_tab_mut();
+                if !tab.line.is_empty() {
+                    tab.line.clear();
                 }
-                self.active_tab_mut().line.clear();
-                self.active_tab_mut().suggestion = None;
-            }
-            if text_to_send.contains('\u{7f}') {
-                let mut line = self.active_tab().line.clone();
-                line.pop();
-                self.active_tab_mut().line = line;
-                self.active_tab_mut().update_suggestion();
-            }
-            for ch in text_to_send.chars() {
-                if !ch.is_control() {
-                    self.active_tab_mut().line.push(ch);
+                tab.suggestion = None;
+            } else {
+                if text_to_send.contains('\r') || text_to_send == "\r" {
+                    let line = self.active_tab().line.clone();
+                    if !line.trim().is_empty() {
+                        self.active_tab_mut().push_input(&line);
+                    }
+                    self.active_tab_mut().line.clear();
+                    self.active_tab_mut().suggestion = None;
                 }
-            }
-            if !text_to_send.contains('\r') {
-                self.active_tab_mut().update_suggestion();
+                if text_to_send.contains('\u{7f}') {
+                    let mut line = self.active_tab().line.clone();
+                    line.pop();
+                    self.active_tab_mut().line = line;
+                    self.active_tab_mut().update_suggestion();
+                }
+                for ch in text_to_send.chars() {
+                    if !ch.is_control() {
+                        self.active_tab_mut().line.push(ch);
+                    }
+                }
+                if !text_to_send.contains('\r') {
+                    self.active_tab_mut().update_suggestion();
+                }
             }
             self.send_text(&text_to_send);
         }
@@ -796,24 +818,19 @@ impl GlyphApp {
 
     fn render_tab_bar(&mut self, ctx: &egui::Context) {
         let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(
-            to_color32(self.theme.panel),
-            to_color32(self.theme.bg),
-            0.35,
-        );
-        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
+        let term_bg = to_color32(self.theme.bg);
+        let border = blend_color(to_color32(self.theme.fg), panel, 0.8);
         let text = to_color32(self.theme.fg);
-        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
+        let muted = blend_color(to_color32(self.theme.fg), panel, 0.42);
         let accent = to_color32(self.theme.accent);
         let bar_resp = egui::TopBottomPanel::top("tab_bar")
-            .exact_height(52.0)
+            .exact_height(54.0)
             .frame(
                 egui::Frame::NONE
                     .fill(panel)
-                    .inner_margin(egui::Margin::symmetric(14, 9)),
+                    .inner_margin(egui::Margin::symmetric(0, 0)),
             )
             .show(ctx, |ui| {
-                let panel_rect = ui.max_rect();
                 ui.horizontal(|ui| {
                     let mut switch_to: Option<usize> = None;
                     let mut close_idx: Option<usize> = None;
@@ -823,7 +840,10 @@ impl GlyphApp {
 
                     egui::ScrollArea::horizontal()
                         .id_salt("tabs_scroll")
+                        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let bar_h = 54.0_f32;
                             for (i, tab) in self.tabs.iter().enumerate() {
                                 let active = i == self.active;
                                 let title = tab.display_title();
@@ -835,55 +855,49 @@ impl GlyphApp {
                                     title
                                 };
 
-                                let font_id = FontId::monospace(13.0);
+                                let font_id = FontId::monospace(14.5);
                                 let text_color = if active { text } else { muted };
                                 let galley =
                                     ui.painter()
                                         .layout_no_wrap(short, font_id.clone(), text_color);
 
-                                let icon_slot = 20.0;
-                                let icon_area = icon_slot + 6.0; // only close button
-                                let pad_x = 14.0;
-                                let width = pad_x + galley.size().x + icon_area + 8.0;
-                                let height = 34.0;
+                                let icon_slot = 24.0;
+                                let icon_area = icon_slot + 12.0; // only close button
+                                let pad_x = 18.0;
+                                let width = pad_x + galley.size().x + icon_area + pad_x;
+                                let height = bar_h;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
                                     egui::Sense::click(),
                                 );
-                                let corner = 9.0;
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
 
-                                // background
+                                // background: active tab merges with terminal below
                                 let bg = if active {
-                                    blend_color(panel2, tab.color, 0.16)
+                                    term_bg
                                 } else if hovered {
-                                    panel2
+                                    Color32::from_white_alpha(10)
                                 } else {
                                     Color32::TRANSPARENT
                                 };
-                                ui.painter().rect_filled(rect, corner, bg);
-                                // border
-                                let border_color = if active {
-                                    blend_color(tab.color, Color32::WHITE, 0.15)
-                                } else if hovered {
-                                    border
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    corner,
-                                    Stroke::new(1.0_f32, border_color),
-                                    egui::StrokeKind::Inside,
-                                );
-                                // accent line on top for active tab
+                                ui.painter().rect_filled(rect, 0.0, bg);
+
+                                // hairline separator between inactive tabs
+                                if !active {
+                                    ui.painter().line_segment(
+                                        [rect.right_top(), rect.right_bottom()],
+                                        Stroke::new(1.0, blend_color(border, panel, 0.55)),
+                                    );
+                                }
+
+                                // colored accent line on top of active tab
                                 if active {
                                     let accent_rect = egui::Rect::from_min_max(
-                                        egui::pos2(rect.left() + corner * 0.6, rect.top() + 1.5),
-                                        egui::pos2(rect.right() - corner * 0.6, rect.top() + 3.5),
+                                        rect.left_top(),
+                                        egui::pos2(rect.right(), rect.top() + 2.5),
                                     );
-                                    ui.painter().rect_filled(accent_rect, 1.25, tab.color);
+                                    ui.painter().rect_filled(accent_rect, 0.0, tab.color);
                                 }
 
                                 // title
@@ -895,7 +909,7 @@ impl GlyphApp {
 
                                 // action icon inside the tab (right side): only close
                                 let icons_color = if active { text } else { muted };
-                                let icons_origin = rect.right() - icon_slot - 4.0;
+                                let icons_origin = rect.right() - icon_slot - 10.0;
                                 let mut icon_clicked = false;
                                 let slot_rect = egui::Rect::from_min_size(
                                     egui::pos2(icons_origin, rect.top()),
@@ -907,15 +921,19 @@ impl GlyphApp {
                                     .on_hover_text("Cerrar pestaña");
                                 if show_icons {
                                     if icon_resp.hovered() {
+                                        let hover_rect = egui::Rect::from_center_size(
+                                            slot_rect.center(),
+                                            egui::vec2(20.0, 20.0),
+                                        );
                                         ui.painter().rect_filled(
-                                            slot_rect,
-                                            6.0,
+                                            hover_rect,
+                                            5.0,
                                             Color32::from_white_alpha(18),
                                         );
                                     }
                                     let icon_rect = egui::Rect::from_center_size(
                                         slot_rect.center(),
-                                        egui::vec2(14.0, 14.0),
+                                        egui::vec2(15.0, 15.0),
                                     );
                                     icons::paint(
                                         &ui.painter(),
@@ -966,28 +984,26 @@ impl GlyphApp {
                                         switch_to = Some(i);
                                     }
                                 }
-                                ui.add_space(10.0);
                             }
 
                             // "+" new tab button next to last tab
+                            let plus_w = 56.0;
                             let (plus_rect, plus_resp) = ui
-                                .allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                                .allocate_exact_size(egui::vec2(plus_w, bar_h), egui::Sense::click());
                             let plus_hover = plus_resp.hovered();
                             let plus_bg = if plus_hover {
-                                Color32::from_white_alpha(18)
+                                Color32::from_white_alpha(10)
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            ui.painter().rect_filled(plus_rect, 8.0, plus_bg);
-                            ui.painter().rect_stroke(
-                                plus_rect,
-                                8.0,
-                                Stroke::new(1.0_f32, if plus_hover { accent } else { border }),
-                                egui::StrokeKind::Inside,
+                            ui.painter().rect_filled(plus_rect, 0.0, plus_bg);
+                            ui.painter().line_segment(
+                                [plus_rect.right_top(), plus_rect.right_bottom()],
+                                Stroke::new(1.0, blend_color(border, panel, 0.55)),
                             );
                             let plus_icon_rect = egui::Rect::from_center_size(
                                 plus_rect.center(),
-                                egui::vec2(14.0, 14.0),
+                                egui::vec2(16.0, 16.0),
                             );
                             icons::paint(
                                 &ui.painter(),
@@ -1000,42 +1016,11 @@ impl GlyphApp {
                             }
                         });
 
-                    // Active tab title, centered in the bar
-                    {
-                        let title = self.tabs[self.active].display_title();
-                        let font_id = FontId::monospace(12.5);
-                        let max_w = (panel_rect.width() * 0.45).max(80.0);
-                        let mut text = title;
-                        let mut g =
-                            ui.painter()
-                                .layout_no_wrap(text.clone(), font_id.clone(), muted);
-                        if g.size().x > max_w {
-                            let mut t: String = text.chars().take(28).collect();
-                            loop {
-                                t.pop();
-                                let cand = format!("{t}…");
-                                g = ui.painter().layout_no_wrap(
-                                    cand.clone(),
-                                    font_id.clone(),
-                                    muted,
-                                );
-                                if g.size().x <= max_w || t.is_empty() {
-                                    text = cand;
-                                    break;
-                                }
-                            }
-                        }
-                        let galley = ui.painter().layout_no_wrap(text, font_id, muted);
-                        let pos = egui::pos2(
-                            panel_rect.center().x - galley.size().x * 0.5,
-                            panel_rect.center().y - galley.size().y * 0.5,
-                        );
-                        ui.painter().galley(pos, galley, muted);
-                    }
-
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         // Window controls (integrated)
-                        let btn_size = egui::vec2(34.0, 26.0);
+                        let btn_h = ui.available_height();
+                        let btn_size = egui::vec2(52.0, btn_h);
                         let close_resp = window_control_button(ui, btn_size, WindowControl::Close);
                         let max_resp = window_control_button(ui, btn_size, WindowControl::Maximize);
                         let min_resp = window_control_button(ui, btn_size, WindowControl::Minimize);
@@ -1053,17 +1038,17 @@ impl GlyphApp {
                                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
-                        ui.add_space(8.0);
-                        ui.add(egui::Separator::default().vertical());
-                        ui.add_space(8.0);
-
                         let (gear_rect, gear_resp) =
-                            ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                            ui.allocate_exact_size(egui::vec2(50.0, ui.available_height()), egui::Sense::click());
                         let hovered = gear_resp.hovered();
                         if hovered {
                             ui.painter()
-                                .rect_filled(gear_rect, 8.0, Color32::from_white_alpha(18));
+                                .rect_filled(gear_rect, 0.0, Color32::from_white_alpha(10));
                         }
+                        ui.painter().line_segment(
+                            [gear_rect.left_top(), gear_rect.left_bottom()],
+                            Stroke::new(1.0, blend_color(border, panel, 0.55)),
+                        );
                         let icon_rect = egui::Rect::from_center_size(
                             gear_rect.center(),
                             egui::vec2(16.0, 16.0),
@@ -1786,7 +1771,7 @@ impl GlyphApp {
                                     ("Ctrl+Shift+W", "Cerrar pestaña"),
                                     ("Ctrl+Tab / Ctrl+Shift+Tab", "Cambiar de pestaña"),
                                     ("Alt+1..9", "Ir a pestaña específica"),
-                                    ("F2 / Ctrl+Shift+R", "Renombrar pestaña"),
+                                    ("Ctrl+Shift+R", "Renombrar pestaña"),
                                     ("Doble clic en pestaña", "Renombrar"),
                                     ("Tab", "Aceptar sugerencia inline"),
                                     ("↑ / ↓", "Historial de comandos"),
@@ -2049,7 +2034,7 @@ fn window_control_button(
         _ => visuals.widgets.noninteractive.fg_stroke.color,
     };
 
-    ui.painter().rect_filled(rect, 8.0, bg);
+    ui.painter().rect_filled(rect, 0.0, bg);
 
     let c = rect.center();
     let stroke = Stroke::new(1.2, fg);
@@ -2308,81 +2293,250 @@ fn key_to_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<
     if modifiers.ctrl && modifiers.shift && (key == Key::C || key == Key::V) {
         return None;
     }
-    if modifiers.ctrl && !modifiers.alt {
-        let byte = match key {
-            Key::A => Some(0x01),
-            Key::B => Some(0x02),
-            Key::C => Some(0x03),
-            Key::D => Some(0x04),
-            Key::E => Some(0x05),
-            Key::F => Some(0x06),
-            Key::G => Some(0x07),
-            Key::H => Some(0x08),
-            Key::I => Some(0x09),
-            Key::J => Some(0x0a),
-            Key::K => Some(0x0b),
-            Key::L => Some(0x0c),
-            Key::M => Some(0x0d),
-            Key::N => Some(0x0e),
-            Key::O => Some(0x0f),
-            Key::P => Some(0x10),
-            Key::Q => Some(0x11),
-            Key::R => Some(0x12),
-            Key::S => Some(0x13),
-            Key::T => Some(0x14),
-            Key::U => Some(0x15),
-            Key::V => Some(0x16),
-            Key::W => Some(0x17),
-            Key::X => Some(0x18),
-            Key::Y => Some(0x19),
-            Key::Z => Some(0x1a),
-            Key::OpenBracket => Some(0x1b),
-            Key::Backslash => Some(0x1c),
-            Key::CloseBracket => Some(0x1d),
-            Key::Space => Some(0x00),
-            _ => None,
-        };
-        if let Some(b) = byte {
-            return Some(vec![b]);
+
+    // xterm modifier parameter: 1 + shift + alt*2 + ctrl*4
+    let m: u8 = 1
+        + u8::from(modifiers.shift)
+        + 2 * u8::from(modifiers.alt)
+        + 4 * u8::from(modifiers.ctrl);
+
+    // CSI-capable keys: (first parameter, final byte)
+    let csi: Option<(u8, u8)> = match key {
+        Key::ArrowUp => Some((1, b'A')),
+        Key::ArrowDown => Some((1, b'B')),
+        Key::ArrowRight => Some((1, b'C')),
+        Key::ArrowLeft => Some((1, b'D')),
+        Key::Home => Some((1, b'H')),
+        Key::End => Some((1, b'F')),
+        Key::Insert => Some((2, b'~')),
+        Key::Delete => Some((3, b'~')),
+        Key::PageUp => Some((5, b'~')),
+        Key::PageDown => Some((6, b'~')),
+        Key::F1 => Some((1, b'P')),
+        Key::F2 => Some((1, b'Q')),
+        Key::F3 => Some((1, b'R')),
+        Key::F4 => Some((1, b'S')),
+        Key::F5 => Some((15, b'~')),
+        Key::F6 => Some((17, b'~')),
+        Key::F7 => Some((18, b'~')),
+        Key::F8 => Some((19, b'~')),
+        Key::F9 => Some((20, b'~')),
+        Key::F10 => Some((21, b'~')),
+        Key::F11 => Some((23, b'~')),
+        Key::F12 => Some((24, b'~')),
+        _ => None,
+    };
+
+    if let Some((p, fin)) = csi {
+        if m == 1 {
+            // Plain encodings (legacy forms)
+            let seq: &[u8] = match key {
+                Key::ArrowUp => {
+                    if app_cursor {
+                        b"\x1bOA"
+                    } else {
+                        b"\x1b[A"
+                    }
+                }
+                Key::ArrowDown => {
+                    if app_cursor {
+                        b"\x1bOB"
+                    } else {
+                        b"\x1b[B"
+                    }
+                }
+                Key::ArrowRight => {
+                    if app_cursor {
+                        b"\x1bOC"
+                    } else {
+                        b"\x1b[C"
+                    }
+                }
+                Key::ArrowLeft => {
+                    if app_cursor {
+                        b"\x1bOD"
+                    } else {
+                        b"\x1b[D"
+                    }
+                }
+                Key::Home => {
+                    if app_cursor {
+                        b"\x1bOH"
+                    } else {
+                        b"\x1b[H"
+                    }
+                }
+                Key::End => {
+                    if app_cursor {
+                        b"\x1bOF"
+                    } else {
+                        b"\x1b[F"
+                    }
+                }
+                Key::Insert => b"\x1b[2~",
+                Key::Delete => b"\x1b[3~",
+                Key::PageUp => b"\x1b[5~",
+                Key::PageDown => b"\x1b[6~",
+                Key::F1 => b"\x1bOP",
+                Key::F2 => b"\x1bOQ",
+                Key::F3 => b"\x1bOR",
+                Key::F4 => b"\x1bOS",
+                Key::F5 => b"\x1b[15~",
+                Key::F6 => b"\x1b[17~",
+                Key::F7 => b"\x1b[18~",
+                Key::F8 => b"\x1b[19~",
+                Key::F9 => b"\x1b[20~",
+                Key::F10 => b"\x1b[21~",
+                Key::F11 => b"\x1b[23~",
+                Key::F12 => b"\x1b[24~",
+                _ => return None,
+            };
+            return Some(seq.to_vec());
+        }
+        // Modified encoding: CSI p ; m <final>
+        return Some(format!("\x1b[{};{}{}", p, m, fin as char).into_bytes());
+    }
+
+    // Ctrl combos (with or without shift / alt) -> C0 control bytes
+    if modifiers.ctrl {
+        if let Some(b) = ctrl_byte(key) {
+            let mut out = Vec::with_capacity(2);
+            if modifiers.alt {
+                out.push(0x1b);
+            }
+            out.push(b);
+            return Some(out);
         }
     }
 
-    let seq: Option<&[u8]> = match key {
-        Key::Enter => Some(b"\r"),
-        Key::Backspace => Some(&[0x7f]),
+    // Enter / Backspace / Tab / Escape (optionally Meta-prefixed)
+    let base: Vec<u8> = match key {
+        Key::Enter => b"\r".to_vec(),
+        Key::Backspace => vec![0x7f],
         Key::Tab => {
             if modifiers.shift {
-                Some(b"\x1b[Z")
+                b"\x1b[Z".to_vec()
             } else {
-                Some(b"\t")
+                b"\t".to_vec()
             }
         }
-        Key::Escape => Some(&[0x1b]),
-        Key::ArrowUp => Some(if app_cursor { b"\x1bOA" } else { b"\x1b[A" }),
-        Key::ArrowDown => Some(if app_cursor { b"\x1bOB" } else { b"\x1b[B" }),
-        Key::ArrowRight => Some(if app_cursor { b"\x1bOC" } else { b"\x1b[C" }),
-        Key::ArrowLeft => Some(if app_cursor { b"\x1bOD" } else { b"\x1b[D" }),
-        Key::Home => Some(if app_cursor { b"\x1bOH" } else { b"\x1b[H" }),
-        Key::End => Some(if app_cursor { b"\x1bOF" } else { b"\x1b[F" }),
-        Key::Insert => Some(b"\x1b[2~"),
-        Key::Delete => Some(b"\x1b[3~"),
-        Key::PageUp => Some(b"\x1b[5~"),
-        Key::PageDown => Some(b"\x1b[6~"),
-        Key::F1 => Some(b"\x1bOP"),
-        Key::F2 => Some(b"\x1bOQ"),
-        Key::F3 => Some(b"\x1bOR"),
-        Key::F4 => Some(b"\x1bOS"),
-        Key::F5 => Some(b"\x1b[15~"),
-        Key::F6 => Some(b"\x1b[17~"),
-        Key::F7 => Some(b"\x1b[18~"),
-        Key::F8 => Some(b"\x1b[19~"),
-        Key::F9 => Some(b"\x1b[20~"),
-        Key::F10 => Some(b"\x1b[21~"),
-        Key::F11 => Some(b"\x1b[23~"),
-        Key::F12 => Some(b"\x1b[24~"),
-        _ => None,
+        Key::Escape => vec![0x1b],
+        _ => {
+            // Meta (Alt) + printable key -> ESC + char (nano M- combos, etc.)
+            if modifiers.alt && !modifiers.ctrl {
+                if let Some(c) = meta_char(key) {
+                    return Some(vec![0x1b, c]);
+                }
+            }
+            return None;
+        }
     };
-    seq.map(|s| s.to_vec())
+    if modifiers.alt {
+        let mut out = vec![0x1b];
+        out.extend_from_slice(&base);
+        return Some(out);
+    }
+    Some(base)
+}
+
+fn ctrl_byte(key: Key) -> Option<u8> {
+    let byte = match key {
+        Key::A => 0x01,
+        Key::B => 0x02,
+        Key::C => 0x03,
+        Key::D => 0x04,
+        Key::E => 0x05,
+        Key::F => 0x06,
+        Key::G => 0x07,
+        Key::H => 0x08,
+        Key::I => 0x09,
+        Key::J => 0x0a,
+        Key::K => 0x0b,
+        Key::L => 0x0c,
+        Key::M => 0x0d,
+        Key::N => 0x0e,
+        Key::O => 0x0f,
+        Key::P => 0x10,
+        Key::Q => 0x11,
+        Key::R => 0x12,
+        Key::S => 0x13,
+        Key::T => 0x14,
+        Key::U => 0x15,
+        Key::V => 0x16,
+        Key::W => 0x17,
+        Key::X => 0x18,
+        Key::Y => 0x19,
+        Key::Z => 0x1a,
+        Key::OpenBracket => 0x1b,
+        Key::Backslash => 0x1c,
+        Key::CloseBracket => 0x1d,
+        Key::Space => 0x00,
+        Key::Num2 => 0x00,
+        Key::Num3 => 0x1b,
+        Key::Num4 => 0x1c,
+        Key::Num5 => 0x1d,
+        Key::Num6 => 0x1e,
+        Key::Num7 => 0x1f,
+        Key::Num8 => 0x7f,
+        Key::Backspace => 0x08,
+        _ => return None,
+    };
+    Some(byte)
+}
+
+fn meta_char(key: Key) -> Option<u8> {
+    let c = match key {
+        Key::A => 'a',
+        Key::B => 'b',
+        Key::C => 'c',
+        Key::D => 'd',
+        Key::E => 'e',
+        Key::F => 'f',
+        Key::G => 'g',
+        Key::H => 'h',
+        Key::I => 'i',
+        Key::J => 'j',
+        Key::K => 'k',
+        Key::L => 'l',
+        Key::M => 'm',
+        Key::N => 'n',
+        Key::O => 'o',
+        Key::P => 'p',
+        Key::Q => 'q',
+        Key::R => 'r',
+        Key::S => 's',
+        Key::T => 't',
+        Key::U => 'u',
+        Key::V => 'v',
+        Key::W => 'w',
+        Key::X => 'x',
+        Key::Y => 'y',
+        Key::Z => 'z',
+        Key::Num0 => '0',
+        Key::Num1 => '1',
+        Key::Num2 => '2',
+        Key::Num3 => '3',
+        Key::Num4 => '4',
+        Key::Num5 => '5',
+        Key::Num6 => '6',
+        Key::Num7 => '7',
+        Key::Num8 => '8',
+        Key::Num9 => '9',
+        Key::Minus => '-',
+        Key::Plus | Key::Equals => '=',
+        Key::Comma => ',',
+        Key::Period => '.',
+        Key::Slash => '/',
+        Key::Semicolon => ';',
+        Key::Quote => '\'',
+        Key::Backtick => '`',
+        Key::OpenBracket => '[',
+        Key::CloseBracket => ']',
+        Key::Backslash => '\\',
+        Key::Space => ' ',
+        _ => return None,
+    };
+    Some(c as u8)
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -2565,6 +2719,64 @@ mod tests {
         assert!(!is_sensitive_command("ls -la"));
         assert!(!is_sensitive_command("sudo apt update"));
         assert!(!is_sensitive_command("git status"));
+    }
+
+    #[test]
+    fn key_forwarding_control_bytes() {
+        let none = egui::Modifiers::NONE;
+        let ctrl = egui::Modifiers::CTRL;
+        let alt = egui::Modifiers::ALT;
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+
+        // SIGINT, nano exit (^X), nano page down (^V)
+        assert_eq!(key_to_bytes(Key::C, ctrl, false), Some(vec![0x03]));
+        assert_eq!(key_to_bytes(Key::X, ctrl, false), Some(vec![0x18]));
+        assert_eq!(key_to_bytes(Key::V, ctrl, false), Some(vec![0x16]));
+        // Ctrl+Shift+C/V are handled by the app (copy/paste), never forwarded
+        assert_eq!(key_to_bytes(Key::C, ctrl_shift, false), None);
+        assert_eq!(key_to_bytes(Key::V, ctrl_shift, false), None);
+        // enter / backspace
+        assert_eq!(key_to_bytes(Key::Enter, none, false), Some(b"\r".to_vec()));
+        assert_eq!(key_to_bytes(Key::Backspace, none, false), Some(vec![0x7f]));
+    }
+
+    #[test]
+    fn key_forwarding_sequences() {
+        let none = egui::Modifiers::NONE;
+        let ctrl = egui::Modifiers::CTRL;
+        let shift = egui::Modifiers::SHIFT;
+        let alt = egui::Modifiers::ALT;
+
+        // arrows: plain + application cursor mode
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, none, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, none, true),
+            Some(b"\x1bOA".to_vec())
+        );
+        // modifier-parameter sequences (bash word jump, etc.)
+        assert_eq!(
+            key_to_bytes(Key::ArrowRight, ctrl, false),
+            Some(b"\x1b[1;5C".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, shift, false),
+            Some(b"\x1b[1;2A".to_vec())
+        );
+        // meta / alt combos (nano M- shortcuts)
+        assert_eq!(key_to_bytes(Key::B, alt, false), Some(b"\x1bb".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::ArrowLeft, alt, false),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        // F-keys reach full-screen apps (nano save, mc menus)
+        assert_eq!(key_to_bytes(Key::F2, none, false), Some(b"\x1bOQ".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::F10, none, false),
+            Some(b"\x1b[21~".to_vec())
+        );
     }
 
     #[test]
