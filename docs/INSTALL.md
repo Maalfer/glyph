@@ -4,11 +4,11 @@ Este repositorio incluye automatizaciones de GitHub Actions para generar paquete
 
 ## Artefactos generados (GitHub Actions)
 
-El workflow `.github/workflows/release.yml` genera en cada release/tag (`v*`):
+El workflow `.github/workflows/ci.yml` compila y verifica la build multiplataforma en cada push a `main`/PR. En cada tag (`v*`) (o manualmente vía `workflow_dispatch`), los workflows de release generan:
 
-- Linux: `glyph-terminal_<version>_amd64.deb` y binario Linux
-- Windows: `glyph-terminal-<version>-windows-x86_64.exe` (+ `.zip`)
-- macOS: `glyph-terminal-<version>-macos.dmg` (+ `.tar.gz`)
+- Linux (`.github/workflows/release-apt.yml`): `glyph-terminal_<version>_amd64.deb`, binario Linux y repo APT (gh-pages)
+- Windows (`.github/workflows/release-exe.yml`): `glyph-terminal-<version>-windows-x86_64.exe` (+ `.zip`)
+- macOS (`.github/workflows/release-dmg.yml`): `glyph-terminal-<version>-macos.dmg` (+ `.tar.gz`)
 
 ## APT (repositorio)
 
@@ -24,14 +24,32 @@ La URL esperada será:
 
 ### 2) Instalar desde APT (cliente)
 
+Repositorio APT firmado con GPG y keyring dedicado:
+
 ```bash
-# Añadir clave/repo (repo sin firmar, ejemplo simple)
-echo "deb [trusted=yes] https://maalfer.github.io/glyph stable main" | sudo tee /etc/apt/sources.list.d/glyph-terminal.list
+sudo mkdir -p /usr/share/keyrings
+curl -fsSL https://maalfer.github.io/glyph/glyph-archive-keyring.asc | sudo tee /usr/share/keyrings/glyph-archive-keyring.asc >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/glyph-archive-keyring.asc] https://maalfer.github.io/glyph stable main" | sudo tee /etc/apt/sources.list.d/glyph-terminal.list
 sudo apt update
-sudo apt install glyph-terminal
+sudo apt install -y glyph-terminal
 ```
 
-> Nota: el repo se publica como `trusted=yes` para simplificar (sin firma GPG). Para producción, se recomienda firmar `Release` con GPG y distribuir la clave.
+> Nota: el repo se publica firmado (`InRelease`/`Release.gpg`) con la clave RSA 4096 con fingerprint
+> `546AF2BCC4B683E201FD5874186BE1252D07ACE1` (`Glyph APT <glyph-apt@users.noreply.github.com>`).
+> La clave pública se publica en la raíz de gh-pages (`glyph-archive-keyring.asc`) y también está
+> copiada en `docs/glyph-archive-keyring.asc` de este repo.
+
+### 3) Firma GPG del repo (mantenedor)
+
+El workflow `release-apt.yml` firma el repo automáticamente si el secret `APT_GPG_PRIVATE_KEY`
+está configurado (clave privada GPG blindada; se firma con `--pinentry-mode loopback`).
+Al firmar, también exporta la clave pública a la raíz de gh-pages. Si el secret no está
+configurado, el repo se publica sin firmar y los clientes tendrían que usar `trusted=yes`
+(no recomendado).
+
+Para rotar la clave:
+1. Genera una clave nueva (`gpg --gen-key`), actualiza el secret `APT_GPG_PRIVATE_KEY` y publica una release.
+2. Copia la clave pública nueva (`gpg --armor --export`) a `docs/glyph-archive-keyring.asc`.
 
 ## Homebrew (tap/fórmula)
 
