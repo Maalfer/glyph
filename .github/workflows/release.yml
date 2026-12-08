@@ -1,4 +1,4 @@
-name: Build & Release
+name: Release - Paquetes (.deb/.exe/.dmg) + APT repo
 
 on:
   push:
