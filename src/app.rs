@@ -1692,9 +1692,12 @@ impl GlyphApp {
 
                         // Inline suggestion ghost text after cursor
                         if let Some(sug) = self.active_tab().suggestion.clone() {
-                            let x = origin.x + (cursor_col as f32 + 1.0) * self.cell_w;
-                            let galley = painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
-                            painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
+                            let sug_len = sug.chars().count();
+                            if !ghost_overlaps_text(line, cursor_col, sug_len) {
+                                let x = origin.x + (cursor_col as f32 + 1.0) * self.cell_w;
+                                let galley = painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
+                                painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
+                            }
                         }
                     }
                 }
@@ -2535,6 +2538,20 @@ fn to_color32(c: crate::terminal::Color) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
 }
 
+/// True si alguna celda que cubriría el ghost de sugerencia inline (las
+/// columnas justo después del cursor) ya tiene texto visible — p. ej. cuando
+/// la shell dibuja su propia autosugerencia inline.
+fn ghost_overlaps_text(line: &[Cell], cursor_col: usize, sug_len_chars: usize) -> bool {
+    if sug_len_chars == 0 {
+        return false;
+    }
+    let start = cursor_col.saturating_add(1);
+    let end = cursor_col.saturating_add(sug_len_chars);
+    (start..=end)
+        .filter_map(|col| line.get(col))
+        .any(|cell| cell.c != ' ')
+}
+
 fn pos_to_cell(
     pos: egui::Pos2,
     origin: egui::Pos2,
@@ -3249,6 +3266,38 @@ mod tests {
         t.advance_bytes(b"hello\r\nworld");
         let text = selected_text(&t, CellPos { row: 0, col: 1 }, CellPos { row: 1, col: 2 });
         assert_eq!(text, "ello\nwor");
+    }
+
+    #[test]
+    fn ghost_overlaps_text_when_shell_drew_suggestion() {
+        // zsh-autosuggestions ya dibujó "t autoremove" tras el "sudo ap" tecleado
+        let mut t = Terminal::new(30, 1);
+        t.advance_bytes(b"sudo apt autoremove");
+        let line = &t.visible_lines()[0].0;
+        assert!(ghost_overlaps_text(line, 6, 12));
+    }
+
+    #[test]
+    fn ghost_renders_when_cells_after_cursor_are_blank() {
+        let mut t = Terminal::new(30, 1);
+        t.advance_bytes(b"ls");
+        let line = &t.visible_lines()[0].0;
+        // tras "ls" la fila está en blanco: el ghost sí puede dibujarse
+        assert!(!ghost_overlaps_text(line, 1, 8));
+        // sugerencia vacía nunca solapa
+        assert!(!ghost_overlaps_text(line, 1, 0));
+    }
+
+    #[test]
+    fn ghost_overlaps_text_clamps_to_line_bounds() {
+        let mut t = Terminal::new(10, 1);
+        t.advance_bytes(b"ab");
+        let line = &t.visible_lines()[0].0;
+        assert_eq!(line.len(), 10);
+        // la sugerencia se recorta al final de la fila: solo se miran cols 2..10, en blanco
+        assert!(!ghost_overlaps_text(line, 1, 20));
+        // fila recortada/vacía nunca solapa
+        assert!(!ghost_overlaps_text(&[], 0, 4));
     }
 
     #[test]
