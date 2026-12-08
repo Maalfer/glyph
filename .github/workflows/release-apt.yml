@@ -1,4 +1,4 @@
-name: Release - Paquetes (.deb/.exe/.dmg) + APT repo
+name: Release APT (Linux)
 
 on:
   push:
@@ -123,89 +123,8 @@ jobs:
           name: linux-artifacts
           path: dist/*
 
-  build-windows:
-    needs: prepare
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build release
-        shell: bash
-        run: cargo build --release
-      - name: Package exe
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${{ needs.prepare.outputs.version }}"
-          mkdir -p dist
-          cp "target/release/${BIN_NAME}.exe" "dist/${APP_NAME}-${VERSION}-windows-x86_64.exe"
-          cp "target/release/${BIN_NAME}.exe" "dist/${APP_NAME}-windows-x86_64.exe"
-          cd dist
-          powershell -Command "Compress-Archive -Path '${APP_NAME}-${VERSION}-windows-x86_64.exe' -DestinationPath '${APP_NAME}-${VERSION}-windows-x86_64.zip' -Force"
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-artifacts
-          path: dist/*
-
-  build-macos:
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-13
-            arch: x86_64
-          - runner: macos-14
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build release
-        run: cargo build --release
-      - name: Package .dmg
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${{ needs.prepare.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-          APP_BUNDLE="dist/Glyph Terminal.app"
-          mkdir -p "$APP_BUNDLE/Contents/MacOS"
-          mkdir -p "$APP_BUNDLE/Contents/Resources"
-          cp "target/release/${BIN_NAME}" "$APP_BUNDLE/Contents/MacOS/${BIN_NAME}"
-          cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key><string>Glyph Terminal</string>
-            <key>CFBundleDisplayName</key><string>Glyph Terminal</string>
-            <key>CFBundleIdentifier</key><string>com.maalfer.glyph-terminal</string>
-            <key>CFBundleVersion</key><string>${VERSION}</string>
-            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-            <key>CFBundleExecutable</key><string>${BIN_NAME}</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-          </dict>
-          </plist>
-          EOF
-          sed -i '' 's/^          //' "$APP_BUNDLE/Contents/Info.plist" || sed -i 's/^          //' "$APP_BUNDLE/Contents/Info.plist"
-          mkdir -p dmgroot
-          cp -R "$APP_BUNDLE" dmgroot/
-          ln -s /Applications dmgroot/Applications
-          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-${ARCH}.dmg"
-          cp "target/release/${BIN_NAME}" "dist/${APP_NAME}"
-          tar -czf "dist/${APP_NAME}-${VERSION}-macos-${ARCH}.tar.gz" -C dist "${APP_NAME}"
-          rm -f "dist/${APP_NAME}"
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-artifacts-${{ matrix.arch }}
-          path: dist/*
-
   publish-release:
-    needs: [prepare, build-linux, build-windows, build-macos]
+    needs: [prepare, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -225,8 +144,6 @@ jobs:
           prerelease: false
           files: |
             release-artifacts/linux-artifacts/*
-            release-artifacts/windows-artifacts/*
-            release-artifacts/macos-artifacts-*/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
