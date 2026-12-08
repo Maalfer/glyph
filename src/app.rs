@@ -2781,13 +2781,13 @@ impl eframe::App for GlyphApp {
             if !self.rounded_corners_applied {
                 self.rounded_corners_applied = crate::macos_window::apply_rounded_corners(frame);
             }
-            // Re-assert the Dock icon during the first seconds: AppKit resets
-            // the application icon when the app activates, so the one set in
-            // main() can be replaced by the generic executable icon.
-            if self.dock_icon_frames < 120 {
-                self.dock_icon_frames += 1;
+            // Keep the Dock icon permanent: AppKit can reset the application
+            // icon on activations, fullscreen transitions or space changes,
+            // so re-assert it about once a second, forever.
+            if self.dock_icon_frames % 60 == 0 {
                 crate::macos_window::set_dock_icon();
             }
+            self.dock_icon_frames = self.dock_icon_frames.wrapping_add(1);
         }
         if !self.window_state_restored {
             self.window_state_restored = true;

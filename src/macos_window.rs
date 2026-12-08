@@ -11,6 +11,13 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSColor, NSImage, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSData};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::RefCell;
+
+thread_local! {
+    /// Decoded logo, cached on the main thread so repeated icon re-asserts
+    /// do not re-decode the PNG every time.
+    static DOCK_ICON: RefCell<Option<Retained<NSImage>>> = const { RefCell::new(None) };
+}
 
 /// Corner radius of native macOS windows (Big Sur and later).
 const CORNER_RADIUS: f64 = 10.0;
@@ -20,22 +27,40 @@ const CORNER_RADIUS: f64 = 10.0;
 /// Launching the bare binary (brew formula, `cargo run`) has no .app bundle,
 /// so macOS shows the generic executable icon. Setting the application icon
 /// image fixes the Dock, the Cmd+Tab switcher and mission control.
+///
+/// Safe to call repeatedly: AppKit can reset the icon on app activation,
+/// fullscreen transitions or space changes, so callers re-assert it
+/// periodically for the whole lifetime of the app.
 pub fn set_dock_icon() {
-    let bytes: &[u8] = include_bytes!("../assets/logo.png");
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    unsafe {
-        let data = NSData::dataWithBytes_length(
-            bytes.as_ptr() as *mut core::ffi::c_void,
-            bytes.len(),
-        );
-        if let Some(image) =
-            NSImage::initWithDataIgnoringOrientation(mtm.alloc(), &data)
-        {
+    DOCK_ICON.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let image = match slot.as_ref() {
+            Some(image) => image.clone(),
+            None => {
+                let bytes: &[u8] = include_bytes!("../assets/logo.png");
+                let data = unsafe {
+                    NSData::dataWithBytes_length(
+                        bytes.as_ptr() as *mut core::ffi::c_void,
+                        bytes.len(),
+                    )
+                };
+                let decoded = unsafe {
+                    NSImage::initWithDataIgnoringOrientation(mtm.alloc(), &data)
+                };
+                let Some(image) = decoded else {
+                    return;
+                };
+                *slot = Some(image.clone());
+                image
+            }
+        };
+        unsafe {
             NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
         }
-    }
+    });
 }
 
 /// Attempt to round the corners of the main window.
