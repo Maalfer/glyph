@@ -653,12 +653,11 @@ impl GlyphApp {
                                     ui.painter()
                                         .layout_no_wrap(short, font_id.clone(), text_color);
 
-                                let dot_size = 9.0;
                                 let icon_slot = 20.0;
                                 let icon_area = icon_slot + 6.0; // only close button
                                 let pad_x = 14.0;
                                 let width =
-                                    pad_x + dot_size + 9.0 + galley.size().x + icon_area + 8.0;
+                                    pad_x + galley.size().x + icon_area + 8.0;
                                 let height = 34.0;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
@@ -700,19 +699,9 @@ impl GlyphApp {
                                     ui.painter().rect_filled(accent_rect, 1.25, tab.color);
                                 }
 
-                                // color dot
-                                let dot_rect = egui::Rect::from_center_size(
-                                    egui::pos2(
-                                        rect.left() + pad_x + dot_size * 0.5,
-                                        rect.center().y,
-                                    ),
-                                    egui::vec2(dot_size, dot_size),
-                                );
-                                ui.painter().rect_filled(dot_rect, 3.0, tab.color);
-
                                 // title
                                 let text_pos = egui::pos2(
-                                    rect.left() + pad_x + dot_size + 9.0,
+                                    rect.left() + pad_x,
                                     rect.center().y - galley.size().y * 0.5,
                                 );
                                 ui.painter().galley(text_pos, galley, text_color);
@@ -794,13 +783,31 @@ impl GlyphApp {
                             }
 
                             // "+" new tab button next to last tab
-                            let (plus_rect, plus_resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                            let (plus_rect, plus_resp) = ui
+                                .allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
                             let plus_hover = plus_resp.hovered();
-                            let plus_bg = if plus_hover { Color32::from_white_alpha(18) } else { Color32::TRANSPARENT };
+                            let plus_bg = if plus_hover {
+                                Color32::from_white_alpha(18)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
                             ui.painter().rect_filled(plus_rect, 8.0, plus_bg);
-                            ui.painter().rect_stroke(plus_rect, 8.0, Stroke::new(1.0_f32, if plus_hover { ACCENT } else { BORDER }), egui::StrokeKind::Inside);
-                            let plus_icon_rect = egui::Rect::from_center_size(plus_rect.center(), egui::vec2(14.0, 14.0));
-                            icons::paint(&ui.painter(), Icon::Plus, plus_icon_rect, if plus_hover { ACCENT } else { TEXT });
+                            ui.painter().rect_stroke(
+                                plus_rect,
+                                8.0,
+                                Stroke::new(1.0_f32, if plus_hover { ACCENT } else { BORDER }),
+                                egui::StrokeKind::Inside,
+                            );
+                            let plus_icon_rect = egui::Rect::from_center_size(
+                                plus_rect.center(),
+                                egui::vec2(14.0, 14.0),
+                            );
+                            icons::paint(
+                                &ui.painter(),
+                                Icon::Plus,
+                                plus_icon_rect,
+                                if plus_hover { ACCENT } else { TEXT },
+                            );
                             if plus_resp.on_hover_text("Nueva pestaña (Ctrl+T)").clicked() {
                                 new_tab_clicked = true;
                             }
@@ -818,23 +825,35 @@ impl GlyphApp {
                         }
                         if max_resp.clicked() {
                             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                         }
                         if min_resp.clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
                         ui.add_space(8.0);
                         ui.add(egui::Separator::default().vertical());
                         ui.add_space(8.0);
 
-                        let (gear_rect, gear_resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                        let (gear_rect, gear_resp) =
+                            ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
                         let hovered = gear_resp.hovered();
                         if hovered {
-                            ui.painter().rect_filled(gear_rect, 8.0, Color32::from_white_alpha(18));
+                            ui.painter()
+                                .rect_filled(gear_rect, 8.0, Color32::from_white_alpha(18));
                         }
-                        let icon_rect = egui::Rect::from_center_size(gear_rect.center(), egui::vec2(16.0, 16.0));
-                        icons::paint(&ui.painter(), Icon::Gear, icon_rect, if hovered { ACCENT } else { TEXT });
+                        let icon_rect = egui::Rect::from_center_size(
+                            gear_rect.center(),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        icons::paint(
+                            &ui.painter(),
+                            Icon::Gear,
+                            icon_rect,
+                            if hovered { ACCENT } else { TEXT },
+                        );
                         if gear_resp.on_hover_text("Ajustes (Ctrl+,)").clicked() {
                             self.show_settings = !self.show_settings;
                         }
@@ -863,14 +882,19 @@ impl GlyphApp {
                     }
                     let _ = rename_idx;
                 });
-            }).response;
+            })
+            .response;
 
         // Allow dragging/maximize by interacting with top bar empty space
         let bar_rect = bar_resp.rect;
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         let in_bar = pointer_pos.map(|p| bar_rect.contains(p)).unwrap_or(false);
-        let drag_started = ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
-        let double_clicked = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        let drag_started =
+            ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
+        let double_clicked = ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        });
         let wants_pointer = ctx.wants_pointer_input();
         if in_bar && !wants_pointer {
             if double_clicked {
@@ -887,13 +911,16 @@ impl GlyphApp {
             .frame(
                 egui::Frame::NONE
                     .fill(to_color32(self.theme.bg))
-                    .inner_margin(egui::Margin::same(8)),
+                    .inner_margin(egui::Margin::same(14)),
             )
             .show(ctx, |ui| {
                 self.measure_cell(ui);
                 let avail = ui.available_size();
-                let cols = ((avail.x / self.cell_w).floor() as usize).max(10);
-                let rows = ((avail.y / self.cell_h).floor() as usize).max(4);
+                let cell_pad = 10.0_f32;
+                let inner_w = (avail.x - cell_pad * 2.0).max(self.cell_w * 10.0);
+                let inner_h = (avail.y - cell_pad * 2.0).max(self.cell_h * 4.0);
+                let cols = ((inner_w / self.cell_w).floor() as usize).max(10);
+                let rows = ((inner_h / self.cell_h).floor() as usize).max(4);
 
                 let ctrl = ui.input(|i| i.modifiers.ctrl);
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
@@ -917,7 +944,7 @@ impl GlyphApp {
                 }
 
                 let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
-                let origin = response.rect.min;
+                let origin = response.rect.min + egui::vec2(cell_pad, cell_pad);
                 let bg = to_color32(self.theme.bg);
                 painter.rect_filled(response.rect, 8.0, bg);
 
@@ -1674,7 +1701,11 @@ enum WindowControl {
     Close,
 }
 
-fn window_control_button(ui: &mut egui::Ui, size: egui::Vec2, kind: WindowControl) -> egui::Response {
+fn window_control_button(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    kind: WindowControl,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = resp.hovered();
     let visuals = ui.visuals();
@@ -1695,21 +1726,31 @@ fn window_control_button(ui: &mut egui::Ui, size: egui::Vec2, kind: WindowContro
     match kind {
         WindowControl::Minimize => {
             ui.painter().line_segment(
-                [egui::pos2(c.x - 5.0, c.y + 0.5), egui::pos2(c.x + 5.0, c.y + 0.5)],
+                [
+                    egui::pos2(c.x - 5.0, c.y + 0.5),
+                    egui::pos2(c.x + 5.0, c.y + 0.5),
+                ],
                 stroke,
             );
         }
         WindowControl::Maximize => {
             let r = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
-            ui.painter().rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
+            ui.painter()
+                .rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
         }
         WindowControl::Close => {
             ui.painter().line_segment(
-                [egui::pos2(c.x - 4.5, c.y - 4.5), egui::pos2(c.x + 4.5, c.y + 4.5)],
+                [
+                    egui::pos2(c.x - 4.5, c.y - 4.5),
+                    egui::pos2(c.x + 4.5, c.y + 4.5),
+                ],
                 stroke,
             );
             ui.painter().line_segment(
-                [egui::pos2(c.x + 4.5, c.y - 4.5), egui::pos2(c.x - 4.5, c.y + 4.5)],
+                [
+                    egui::pos2(c.x + 4.5, c.y - 4.5),
+                    egui::pos2(c.x - 4.5, c.y + 4.5),
+                ],
                 stroke,
             );
         }
