@@ -21,12 +21,94 @@ fn load_icon() -> Option<eframe::egui::viewport::IconData> {
     })
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::metadata(path)
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+fn script_shell(path: &std::path::Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "bash" => "/bin/bash",
+        "sh" => "/bin/sh",
+        "csh" => "/bin/csh",
+        "tcsh" => "/bin/tcsh",
+        "ksh" => "/bin/ksh",
+        "fish" => "fish",
+        _ => "/bin/zsh",
+    }
+}
+
+fn spawn_pty(
+    shell: Option<String>,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    script: Option<std::path::PathBuf>,
+) -> Result<PtyHandle> {
+    let mut pty = PtyHandle::spawn(shell, cwd, cols, rows)?;
+
+    if let Some(script_path) = script {
+        let quoted_script = shell_quote(&script_path.to_string_lossy());
+        let command = if is_executable(&script_path) {
+            format!("{quoted_script}\n")
+        } else {
+            format!("{} {quoted_script}\n", script_shell(&script_path))
+        };
+        pty.write(command.as_bytes())?;
+    }
+
+    Ok(pty)
+}
+
+fn path_string(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn canonical_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+fn print_help() {
+    println!("Glyph Terminal - terminal moderna escrita en Rust");
+    println!();
+    println!("Uso: glyph-terminal [OPCION] [RUTA]");
+    println!();
+    println!("Sin opciones abre la ventana de Glyph Terminal.");
+    println!("RUTA puede ser una carpeta o un script de shell.");
+    println!();
+    println!("Opciones:");
+    println!("  -V, --version  Muestra la version y sale");
+    println!("  -h, --help     Muestra esta ayuda y sale");
+    println!("      --cwd DIR  Abrir la terminal en la carpeta DIR");
+}
+
 fn main() -> Result<()> {
     env_logger::init();
 
     // Handle CLI flags before spawning any PTY or GUI, so the binary stays
     // scriptable and testable (e.g. `brew test`).
     let mut iter = std::env::args().skip(1);
+    let mut cli_cwd: Option<std::path::PathBuf> = None;
+    let mut positional: Vec<std::path::PathBuf> = Vec::new();
+
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-V" | "--version" => {
@@ -34,22 +116,29 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("Glyph Terminal - terminal moderna escrita en Rust");
-                println!();
-                println!("Uso: glyph-terminal [OPCION]");
-                println!();
-                println!("Sin opciones abre la ventana de Glyph Terminal.");
-                println!();
-                println!("Opciones:");
-                println!("  -V, --version  Muestra la version y sale");
-                println!("  -h, --help     Muestra esta ayuda y sale");
+                print_help();
                 return Ok(());
             }
-            other => {
+            "--cwd" => {
+                let Some(value) = iter.next() else {
+                    eprintln!("Falta la carpeta despues de --cwd");
+                    eprintln!("Prueba 'glyph-terminal --help' para ver las opciones disponibles.");
+                    std::process::exit(2);
+                };
+                cli_cwd = Some(canonical_path(std::path::PathBuf::from(value)));
+            }
+            "--" => {
+                for value in iter {
+                    positional.push(canonical_path(std::path::PathBuf::from(value)));
+                }
+                break;
+            }
+            other if other.starts_with('-') => {
                 eprintln!("Argumento desconocido: {other}");
                 eprintln!("Prueba 'glyph-terminal --help' para ver las opciones disponibles.");
                 std::process::exit(2);
             }
+            other => positional.push(canonical_path(std::path::PathBuf::from(other))),
         }
     }
 
@@ -59,8 +148,38 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     crate::macos_window::set_dock_icon();
 
-    let (shell, cwd) = app::initial_spawn_params();
-    let pty = PtyHandle::spawn(shell, cwd, cols, rows)?;
+    let (configured_shell, configured_cwd) = app::initial_spawn_params();
+    let mut cwd = cli_cwd
+        .as_ref()
+        .map(|path| path_string(path))
+        .or(configured_cwd);
+    let has_cli_cwd = cli_cwd.is_some();
+    let mut script: Option<std::path::PathBuf> = None;
+
+    if let Some(path) = positional.into_iter().next() {
+        if path.is_dir() {
+            if !has_cli_cwd {
+                cwd = Some(path_string(&path));
+            }
+        } else {
+            let parent = path.parent().map(|parent| path_string(parent));
+            if !has_cli_cwd {
+                cwd = parent.or(cwd);
+            }
+            if path.is_file() {
+                script = Some(path);
+            }
+        }
+    } else if let Some(directory) = &cli_cwd {
+        if directory.is_dir() {
+            cwd = Some(path_string(directory));
+        }
+    }
+
+    let pty = spawn_pty(configured_shell, cwd, cols, rows, script)?;
+
+    #[cfg(target_os = "macos")]
+    crate::macos_window::register_open_urls_handler();
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")

@@ -47,9 +47,8 @@ pub fn set_dock_icon() {
                         bytes.len(),
                     )
                 };
-                let decoded = unsafe {
-                    NSImage::initWithDataIgnoringOrientation(mtm.alloc(), &data)
-                };
+                let decoded =
+                    unsafe { NSImage::initWithDataIgnoringOrientation(mtm.alloc(), &data) };
                 let Some(image) = decoded else {
                     return;
                 };
@@ -61,6 +60,125 @@ pub fn set_dock_icon() {
             NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
         }
     });
+}
+
+/// Handle files and folders opened from Finder, Spotlight, `open`, or a
+/// LaunchServices default-app association.
+///
+/// Winit does not currently expose `application:openURLs:`. The runtime already
+/// has a `WinitApplicationDelegate`, so we add the optional AppKit method to it
+/// without replacing Winit's own delegate. Open requests are routed to a fresh
+/// Glyph Terminal process; this also works when an app instance is already
+/// running.
+pub fn register_open_urls_handler() {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{ffi, sel};
+
+    const CLASS_NAME: &str = "WinitApplicationDelegate";
+    let selector: Sel = sel!(application:openURLs:);
+    let Some(class) = AnyClass::get(CLASS_NAME) else {
+        eprintln!("No se pudo registrar apertura desde macOS: clase {CLASS_NAME} no encontrada");
+        return;
+    };
+    if class.instance_method(selector).is_some() {
+        return;
+    }
+
+    unsafe extern "C" fn application_open_urls(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _application: *mut AnyObject,
+        urls: *mut AnyObject,
+    ) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for path in opened_paths(urls) {
+                spawn_open_target(path);
+            }
+        }));
+    }
+
+    type OpenUrlsFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
+    let imp: Imp = unsafe { std::mem::transmute(application_open_urls as OpenUrlsFn) };
+    let encoding = b"v@:@@\0";
+    let class_ptr = class as *const AnyClass as *mut ffi::objc_class;
+    let added = unsafe {
+        ffi::class_addMethod(
+            class_ptr,
+            selector.as_ptr(),
+            Some(imp),
+            encoding.as_ptr().cast(),
+        )
+    };
+    if !added {
+        eprintln!("No se pudo registrar application:openURLs: en Glyph Terminal");
+    }
+}
+
+fn opened_paths(urls: *mut objc2::runtime::AnyObject) -> Vec<std::path::PathBuf> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use std::ffi::{c_char, CStr};
+
+    let mut paths = Vec::new();
+    if urls.is_null() {
+        return paths;
+    }
+
+    let count: usize = unsafe { msg_send![urls, count] };
+    for index in 0..count {
+        let url: *mut AnyObject = unsafe { msg_send![urls, objectAtIndex: index] };
+        if url.is_null() {
+            continue;
+        }
+        let is_file_url: bool = unsafe { msg_send![url, isFileURL] };
+        if !is_file_url {
+            continue;
+        }
+        let path_object: *mut AnyObject = unsafe { msg_send![url, path] };
+        if path_object.is_null() {
+            continue;
+        }
+        let c_path: *const c_char = unsafe { msg_send![path_object, UTF8String] };
+        if c_path.is_null() {
+            continue;
+        }
+        let path = unsafe { CStr::from_ptr(c_path) }
+            .to_string_lossy()
+            .into_owned();
+        paths.push(std::path::PathBuf::from(path));
+    }
+    paths
+}
+
+fn spawn_open_target(path: std::path::PathBuf) {
+    if current_invocation_has_targets() {
+        return;
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+
+    let mut command = std::process::Command::new(executable);
+    if path.is_dir() {
+        command.arg("--cwd").arg(&path);
+    } else {
+        command.arg(&path);
+    }
+    let _ = command.spawn();
+}
+
+fn current_invocation_has_targets() -> bool {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "-V" | "--version" | "-h" | "--help" => return false,
+            "--cwd" => return true,
+            "--" => return arguments.next().is_some(),
+            value if value.starts_with('-') => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// Attempt to round the corners of the main window.
