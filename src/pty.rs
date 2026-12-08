@@ -28,6 +28,11 @@ impl PtyHandle {
 
         let default_shell = if cfg!(windows) {
             std::env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".to_string())
+        } else if cfg!(target_os = "macos") {
+            // macOS default since Catalina is zsh. When launched from Finder or
+            // Dock there is no $SHELL in the environment, so never fall back to
+            // bash on macOS.
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
         } else {
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
         };
