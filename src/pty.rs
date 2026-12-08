@@ -5,6 +5,41 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+/// Windows default shell: PowerShell (the modern Windows default) instead of
+/// cmd.exe. Prefers PowerShell 7+ (pwsh.exe) when installed, then the built-in
+/// Windows PowerShell, falling back to cmd via COMSPEC.
+#[cfg(windows)]
+fn default_windows_shell() -> String {
+    if let Some(pwsh) = find_in_path("pwsh.exe") {
+        return pwsh;
+    }
+    let system_powershell = std::env::var("SystemRoot")
+        .map(|root| {
+            std::path::Path::new(&root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .ok();
+    if let Some(ps) = system_powershell {
+        if ps.is_file() {
+            return ps.to_string_lossy().into_owned();
+        }
+    }
+    std::env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".to_string())
+}
+
+/// Finds an executable on the current PATH, returning its full path.
+#[cfg(windows)]
+fn find_in_path(exe: &str) -> Option<String> {
+    let path = std::env::var("PATH").ok()?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(exe))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 pub struct PtyHandle {
     pub rx: Receiver<Vec<u8>>,
     writer: Box<dyn Write + Send>,
@@ -26,9 +61,10 @@ impl PtyHandle {
             })
             .context("failed to open PTY")?;
 
-        let default_shell = if cfg!(windows) {
-            std::env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".to_string())
-        } else if cfg!(target_os = "macos") {
+        #[cfg(windows)]
+        let default_shell = default_windows_shell();
+        #[cfg(not(windows))]
+        let default_shell = if cfg!(target_os = "macos") {
             // macOS default since Catalina is zsh. When launched from Finder or
             // Dock there is no $SHELL in the environment, so never fall back to
             // bash on macOS.
@@ -70,6 +106,23 @@ impl PtyHandle {
             "SystemRoot",
             "TEMP",
             "TMP",
+        ] {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
+        }
+        // Windows shells expect a few more system variables that a GUI
+        // launch may not forward.
+        #[cfg(windows)]
+        for key in [
+            "COMSPEC",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "OS",
+            "PATHEXT",
+            "PROCESSOR_ARCHITECTURE",
+            "NUMBER_OF_PROCESSORS",
+            "windir",
         ] {
             if let Ok(val) = std::env::var(key) {
                 cmd.env(key, val);

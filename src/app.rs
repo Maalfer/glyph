@@ -1416,10 +1416,20 @@ impl GlyphApp {
         if ctrl && input.key_pressed(Key::Comma) {
             self.show_settings = !self.show_settings;
         }
+        // F11 toggles fullscreen (Windows convention). Registered as an app
+        // shortcut in is_app_shortcut so it never reaches the PTY.
+        if cfg!(windows) && input.key_pressed(Key::F11) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
     }
 
     /// Shortcuts owned by the app chrome — never forwarded to the PTY.
     fn is_app_shortcut(key: Key, m: egui::Modifiers) -> bool {
+        // F11 toggles fullscreen on Windows.
+        if cfg!(windows) && key == Key::F11 {
+            return true;
+        }
         if m.ctrl && m.shift {
             return matches!(key, Key::T | Key::W | Key::R | Key::D | Key::Tab);
         }
@@ -1444,6 +1454,12 @@ impl GlyphApp {
             );
         }
         false
+    }
+
+    /// True when the active pane has a non-empty text selection.
+    fn pane_has_selection(&self) -> bool {
+        let pane = self.active_pane();
+        matches!((pane.sel_start, pane.sel_end), (Some(s), Some(e)) if s != e)
     }
 
     fn send_text(&mut self, text: &str) {
@@ -1498,6 +1514,27 @@ impl GlyphApp {
                     ..
                 } => {
                     if modifiers.ctrl && modifiers.shift && (key == Key::C || key == Key::V) {
+                        continue;
+                    }
+                    // On Windows, Ctrl+C copies the selection when there is
+                    // one (Windows Terminal convention); handled via
+                    // Event::Copy below, so never forward it as ^C then.
+                    if cfg!(windows)
+                        && modifiers.ctrl
+                        && !modifiers.alt
+                        && key == Key::C
+                        && self.pane_has_selection()
+                    {
+                        continue;
+                    }
+                    // On Windows, Ctrl+V is paste (Windows Terminal
+                    // convention); the synthetic Event::Paste handles it below.
+                    if cfg!(windows)
+                        && modifiers.ctrl
+                        && !modifiers.shift
+                        && !modifiers.alt
+                        && key == Key::V
+                    {
                         continue;
                     }
                     if Self::is_app_shortcut(key, modifiers) {
@@ -1561,11 +1598,21 @@ impl GlyphApp {
                             | Key::F12
                     );
                     if is_ctrl_combo || is_alt_combo || is_special {
-                        if let Some(bytes) =
-                            key_to_bytes(key, modifiers, self.active_pane().term.application_cursor)
-                        {
-                            let s = String::from_utf8_lossy(&bytes).to_string();
-                            text_to_send.push_str(&s);
+                        // Windows AltGr reports Ctrl+Alt together with a Text
+                        // event carrying the composed character (@, €, {} on
+                        // Spanish layouts). Forwarding the key here would send
+                        // garbage bytes, so leave it to the Text event (same
+                        // behavior as Windows Terminal).
+                        let is_altgr = cfg!(windows) && modifiers.ctrl && modifiers.alt;
+                        if !is_altgr {
+                            if let Some(bytes) = key_to_bytes(
+                                key,
+                                modifiers,
+                                self.active_pane().term.application_cursor,
+                            ) {
+                                let s = String::from_utf8_lossy(&bytes).to_string();
+                                text_to_send.push_str(&s);
+                            }
                         }
                     }
                 }
@@ -1595,13 +1642,28 @@ impl GlyphApp {
         } else if copy_event {
             // In a terminal, plain Ctrl+C must send SIGINT (ETX, 0x03), not copy.
             if ctrl_held && !text_to_send.contains('\u{03}') {
-                text_to_send.push('\u{03}');
+                // Windows Terminal convention: with an active selection,
+                // Ctrl+C copies instead of interrupting.
+                if cfg!(windows) && self.pane_has_selection() {
+                    let pane = self.active_pane();
+                    let text = selected_text(
+                        &pane.term,
+                        pane.sel_start.unwrap(),
+                        pane.sel_end.unwrap(),
+                    );
+                    ctx.copy_text(text);
+                    self.set_status("Selección copiada".to_string());
+                } else {
+                    text_to_send.push('\u{03}');
+                }
             }
         }
 
         if let Some(text) = paste_text {
-            if ctrl_held && !shift_held {
-                // Plain Ctrl+V must reach the app as ^V (nano: page down)
+            if ctrl_held && !shift_held && !cfg!(windows) {
+                // Unix convention: plain Ctrl+V must reach the app as ^V
+                // (nano: page down). On Windows it pastes (Windows Terminal
+                // convention).
                 self.send_text("\u{16}");
             } else {
                 let pane = self.active_pane_mut();
@@ -3132,7 +3194,11 @@ impl GlyphApp {
                                 styled_text_edit(
                                     ui,
                                     &mut self.startup_dir_edit,
-                                    "Opcional · ej: /home/tu-usuario/proyectos",
+                                    if cfg!(windows) {
+                                        "Opcional · ej: C:\\Users\\tu-usuario\\proyectos"
+                                    } else {
+                                        "Opcional · ej: /home/tu-usuario/proyectos"
+                                    },
                                     300.0,
                                     blend_color(text, to_color32(self.theme.bg), 0.7),
                                 );
@@ -3170,7 +3236,11 @@ impl GlyphApp {
                                 styled_text_edit(
                                     ui,
                                     &mut self.shell_command_edit,
-                                    "Opcional · ej: /usr/bin/fish",
+                                    if cfg!(windows) {
+                                        "Opcional · ej: pwsh.exe"
+                                    } else {
+                                        "Opcional · ej: /usr/bin/fish"
+                                    },
                                     300.0,
                                     blend_color(text, to_color32(self.theme.bg), 0.7),
                                 );
