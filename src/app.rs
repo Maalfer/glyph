@@ -1286,7 +1286,14 @@ impl GlyphApp {
                     tab.sel_end = None;
                     // Same behavior as running `clear` in the shell (keeps prompt)
                     if tab.term.alt_screen.is_none() {
-                        let _ = tab.pty.write(b"clear\r");
+                        if tab.line.trim().is_empty() {
+                            let _ = tab.pty.write(b"clear\r");
+                        } else {
+                            // Clear current input line first, then run clear
+                            let _ = tab.pty.write(b"\x15clear\r"); // Ctrl+U + clear + Enter
+                            tab.line.clear();
+                            tab.suggestion = None;
+                        }
                     } else {
                         // Fallback for alternate screen apps
                         let _ = tab.pty.write(b"\x0c");
