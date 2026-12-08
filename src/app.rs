@@ -613,14 +613,11 @@ impl GlyphApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    icons::paint(&ui.painter(), Icon::Logo, logo_rect, ACCENT);
-                    ui.add_space(10.0);
                     let mut switch_to: Option<usize> = None;
                     let mut close_idx: Option<usize> = None;
                     let mut rename_idx: Option<usize> = None;
                     let mut color_idx: Option<usize> = None;
+                    let mut new_tab_clicked = false;
 
                     egui::ScrollArea::horizontal()
                         .id_salt("tabs_scroll")
@@ -781,30 +778,36 @@ impl GlyphApp {
                                 }
                                 ui.add_space(10.0);
                             }
+
+                            // "+" new tab button next to last tab
+                            let (plus_rect, plus_resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                            let plus_hover = plus_resp.hovered();
+                            let plus_bg = if plus_hover { Color32::from_white_alpha(18) } else { Color32::TRANSPARENT };
+                            ui.painter().rect_filled(plus_rect, 8.0, plus_bg);
+                            ui.painter().rect_stroke(plus_rect, 8.0, Stroke::new(1.0_f32, if plus_hover { ACCENT } else { BORDER }), egui::StrokeKind::Inside);
+                            let plus_icon_rect = egui::Rect::from_center_size(plus_rect.center(), egui::vec2(14.0, 14.0));
+                            icons::paint(&ui.painter(), Icon::Plus, plus_icon_rect, if plus_hover { ACCENT } else { TEXT });
+                            if plus_resp.on_hover_text("Nueva pestaña (Ctrl+T)").clicked() {
+                                new_tab_clicked = true;
+                            }
                         });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::labeled_button(ui, Icon::Gear, "Ajustes", TEXT, None)
-                            .on_hover_text("Abrir ajustes (Ctrl+,)")
-                            .clicked()
-                        {
-                            self.show_settings = !self.show_settings;
+                        let (gear_rect, gear_resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                        let hovered = gear_resp.hovered();
+                        if hovered {
+                            ui.painter().rect_filled(gear_rect, 8.0, Color32::from_white_alpha(18));
                         }
-                        ui.add_space(6.0);
-                        if icons::labeled_button(
-                            ui,
-                            Icon::Plus,
-                            "Nueva pestaña",
-                            ACCENT,
-                            Some(ACCENT),
-                        )
-                        .on_hover_text("Crear una nueva pestaña (Ctrl+T)")
-                        .clicked()
-                        {
-                            self.new_tab();
+                        let icon_rect = egui::Rect::from_center_size(gear_rect.center(), egui::vec2(16.0, 16.0));
+                        icons::paint(&ui.painter(), Icon::Gear, icon_rect, if hovered { ACCENT } else { TEXT });
+                        if gear_resp.on_hover_text("Ajustes (Ctrl+,)").clicked() {
+                            self.show_settings = !self.show_settings;
                         }
                     });
 
+                    if new_tab_clicked {
+                        self.new_tab();
+                    }
                     if let Some(i) = switch_to {
                         self.active = i;
                     }
