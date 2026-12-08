@@ -3729,6 +3729,40 @@ mod tests {
     }
 
     #[test]
+    fn ghost_overlaps_text_when_shell_drew_suggestion() {
+        // zsh-autosuggestions ya dibujó "t autoremove" tras el "sudo ap" tecleado
+        let mut t = Terminal::new(30, 1);
+        t.advance_bytes(b"sudo apt autoremove");
+        let line = &t.visible_lines()[0].0;
+        // el ghost cubre desde cursor_col+1 (=7) en adelante
+        assert!(ghost_overlaps_text(line, 7, 12));
+    }
+
+    #[test]
+    fn ghost_renders_when_cells_after_cursor_are_blank() {
+        let mut t = Terminal::new(30, 1);
+        t.advance_bytes(b"ls");
+        let line = &t.visible_lines()[0].0;
+        // tras "ls" la fila está en blanco: el ghost sí puede dibujarse
+        // el ghost cubre desde cursor_col+1 (=2) en adelante
+        assert!(!ghost_overlaps_text(line, 2, 8));
+        // sugerencia vacía nunca solapa
+        assert!(!ghost_overlaps_text(line, 2, 0));
+    }
+
+    #[test]
+    fn ghost_overlaps_text_clamps_to_line_bounds() {
+        let mut t = Terminal::new(10, 1);
+        t.advance_bytes(b"ab");
+        let line = &t.visible_lines()[0].0;
+        assert_eq!(line.len(), 10);
+        // la sugerencia se recorta al final de la fila: solo se miran cols 2..10, en blanco
+        assert!(!ghost_overlaps_text(line, 2, 20));
+        // fila recortada/vacía nunca solapa
+        assert!(!ghost_overlaps_text(&[], 0, 4));
+    }
+
+    #[test]
     fn sensitive_command_detection() {
         assert!(is_sensitive_command("export GITHUB_TOKEN=abc123"));
         assert!(is_sensitive_command("curl -H 'Authorization: Bearer abc'"));
