@@ -24,7 +24,8 @@ fn main() -> Result<()> {
     let cols: u16 = 120;
     let rows: u16 = 32;
 
-    let pty = PtyHandle::spawn(None, cols, rows)?;
+    let (shell, cwd) = app::initial_spawn_params();
+    let pty = PtyHandle::spawn(shell, cwd, cols, rows)?;
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")

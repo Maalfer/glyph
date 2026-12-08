@@ -20,6 +20,7 @@ const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x6d, 0xff);
 enum SettingsTab {
     Temas,
     Apariencia,
+    Configuracion,
     Ayuda,
 }
 
@@ -28,6 +29,10 @@ struct AppConfig {
     font_size: f32,
     theme_name: String,
     max_scrollback: usize,
+    startup_dir: String,
+    shell_command: String,
+    copy_on_select: bool,
+    cursor_style: String,
 }
 
 impl Default for AppConfig {
@@ -36,8 +41,28 @@ impl Default for AppConfig {
             font_size: 14.0,
             theme_name: "Dracula".to_string(),
             max_scrollback: 5000,
+            startup_dir: String::new(),
+            shell_command: String::new(),
+            copy_on_select: false,
+            cursor_style: "block".to_string(),
         }
     }
+}
+
+/// Shell and working directory for the first terminal, from saved config.
+pub fn initial_spawn_params() -> (Option<String>, Option<String>) {
+    let cfg = load_config();
+    let shell = if cfg.shell_command.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.shell_command.trim().to_string())
+    };
+    let cwd = if cfg.startup_dir.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.startup_dir.trim().to_string())
+    };
+    (shell, cwd)
 }
 
 fn config_path() -> Option<std::path::PathBuf> {
@@ -82,6 +107,10 @@ fn load_config() -> AppConfig {
                 }
             },
             "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
+            "startup_dir" => cfg.startup_dir = v.trim().to_string(),
+            "shell_command" => cfg.shell_command = v.trim().to_string(),
+            "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
+            "cursor_style" => cfg.cursor_style = v.trim().to_string(),
             _ => {}
         }
     }
@@ -99,8 +128,14 @@ fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\n",
-        cfg.font_size, cfg.theme_name, cfg.max_scrollback
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\n",
+        cfg.font_size,
+        cfg.theme_name,
+        cfg.max_scrollback,
+        cfg.startup_dir,
+        cfg.shell_command,
+        cfg.copy_on_select,
+        cfg.cursor_style
     );
     let _ = std::fs::write(&path, content);
     #[cfg(unix)]
@@ -245,6 +280,12 @@ pub struct GlyphApp {
     cell_h: f32,
     theme: Theme,
     themes: Vec<Theme>,
+    startup_dir: String,
+    startup_dir_edit: String,
+    shell_command: String,
+    shell_command_edit: String,
+    copy_on_select: bool,
+    cursor_style: String,
     show_settings: bool,
     settings_tab: SettingsTab,
     status_message: Option<(String, std::time::Instant)>,
@@ -280,6 +321,12 @@ impl GlyphApp {
             cell_h: 0.0,
             theme,
             themes,
+            startup_dir: cfg.startup_dir.clone(),
+            startup_dir_edit: cfg.startup_dir.clone(),
+            shell_command: cfg.shell_command.clone(),
+            shell_command_edit: cfg.shell_command.clone(),
+            copy_on_select: cfg.copy_on_select,
+            cursor_style: cfg.cursor_style.clone(),
             show_settings: false,
             settings_tab: SettingsTab::Temas,
             status_message: None,
@@ -307,7 +354,17 @@ impl GlyphApp {
     fn new_tab(&mut self) {
         let cols = self.active_tab().last_cols.max(20);
         let rows = self.active_tab().last_rows.max(8);
-        match PtyHandle::spawn(None, cols as u16, rows as u16) {
+        let shell = if self.shell_command.trim().is_empty() {
+            None
+        } else {
+            Some(self.shell_command.trim().to_string())
+        };
+        let cwd = if self.startup_dir.trim().is_empty() {
+            None
+        } else {
+            Some(self.startup_dir.trim().to_string())
+        };
+        match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
             Ok(pty) => {
                 let index = self.tabs.len();
                 let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
@@ -359,6 +416,10 @@ impl GlyphApp {
             font_size: self.font_size,
             theme_name: self.theme.name.clone(),
             max_scrollback: self.active_tab().term.max_scrollback,
+            startup_dir: self.startup_dir.clone(),
+            shell_command: self.shell_command.clone(),
+            copy_on_select: self.copy_on_select,
+            cursor_style: self.cursor_style.clone(),
         });
     }
 
@@ -1227,10 +1288,25 @@ impl GlyphApp {
                     }
                 }
                 if response.drag_stopped() {
-                    let tab = self.active_tab_mut();
-                    if tab.sel_start == tab.sel_end {
+                    let has_sel = {
+                        let tab = self.active_tab();
+                        match (tab.sel_start, tab.sel_end) {
+                            (Some(s), Some(e)) if s != e => !selected_text(&tab.term, s, e).trim().is_empty(),
+                            _ => false,
+                        }
+                    };
+                    if !has_sel {
+                        let tab = self.active_tab_mut();
                         tab.sel_start = None;
                         tab.sel_end = None;
+                    } else if self.copy_on_select {
+                        let tab = self.active_tab();
+                        let text = match (tab.sel_start, tab.sel_end) {
+                            (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
+                            _ => String::new(),
+                        };
+                        ctx.copy_text(text);
+                        self.set_status("Copiado al portapapeles".to_string());
                     }
                 }
                 if response.clicked() {
@@ -1434,21 +1510,49 @@ impl GlyphApp {
                             egui::vec2(self.cell_w, self.cell_h),
                         );
                         let cursor_color = to_color32(self.theme.cursor);
-                        painter.rect_filled(
-                            cursor_rect,
-                            2.0,
-                            Color32::from_rgba_unmultiplied(
-                                cursor_color.r(),
-                                cursor_color.g(),
-                                cursor_color.b(),
-                                190,
-                            ),
+                        let cursor_rgba = Color32::from_rgba_unmultiplied(
+                            cursor_color.r(),
+                            cursor_color.g(),
+                            cursor_color.b(),
+                            190,
                         );
-                        if let Some(cell) = line.get(cursor_col) {
-                            if cell.c != ' ' {
-                                let galley =
-                                    painter.layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
-                                painter.galley(egui::pos2(cx, cy), galley, bg);
+                        let mut draw_block = true;
+                        match self.cursor_style.as_str() {
+                            "bar" => {
+                                draw_block = false;
+                                let w = (self.cell_w * 0.22).max(2.0);
+                                painter.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(cx, cy),
+                                        egui::vec2(w, self.cell_h),
+                                    ),
+                                    1.0,
+                                    cursor_rgba,
+                                );
+                            }
+                            "underline" => {
+                                draw_block = false;
+                                let h = (self.cell_h * 0.18).max(2.0);
+                                painter.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(cx, cy + self.cell_h - h),
+                                        egui::vec2(self.cell_w, h),
+                                    ),
+                                    1.0,
+                                    cursor_rgba,
+                                );
+                            }
+                            _ => {
+                                painter.rect_filled(cursor_rect, 2.0, cursor_rgba);
+                            }
+                        }
+                        if draw_block {
+                            if let Some(cell) = line.get(cursor_col) {
+                                if cell.c != ' ' {
+                                    let galley = painter
+                                        .layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
+                                    painter.galley(egui::pos2(cx, cy), galley, bg);
+                                }
                             }
                         }
 
@@ -1707,6 +1811,7 @@ impl GlyphApp {
                 ui.horizontal(|ui| {
                     settings_tab_button(ui, Icon::Palette, "Temas", self.settings_tab == SettingsTab::Temas, &mut self.settings_tab, SettingsTab::Temas);
                     settings_tab_button(ui, Icon::Sliders, "Apariencia", self.settings_tab == SettingsTab::Apariencia, &mut self.settings_tab, SettingsTab::Apariencia);
+                    settings_tab_button(ui, Icon::Gear, "Configuración", self.settings_tab == SettingsTab::Configuracion, &mut self.settings_tab, SettingsTab::Configuracion);
                     settings_tab_button(ui, Icon::Help, "Ayuda", self.settings_tab == SettingsTab::Ayuda, &mut self.settings_tab, SettingsTab::Ayuda);
                 });
                 ui.add_space(8.0);
@@ -1791,6 +1896,115 @@ impl GlyphApp {
                                 if ui.button("2000").clicked() { self.active_tab_mut().term.max_scrollback = 2000; self.save_settings(); }
                                 if ui.button("5000").clicked() { self.active_tab_mut().term.max_scrollback = 5000; self.save_settings(); }
                                 if ui.button("10000").clicked() { self.active_tab_mut().term.max_scrollback = 10000; self.save_settings(); }
+                            });
+                        });
+                    }
+                    SettingsTab::Configuracion => {
+                        ui.label(RichText::new("Configuración").color(accent).strong());
+                        ui.add_space(10.0);
+
+                        // Startup directory
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Directorio inicial").color(text));
+                            ui.label(RichText::new("Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario.").color(muted).size(11.5));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Ruta").color(muted));
+                                ui.add(
+                                    TextEdit::singleline(&mut self.startup_dir_edit)
+                                        .desired_width(300.0)
+                                        .hint_text("/home/usuario/proyectos"),
+                                );
+                                if ui.button("Aplicar").clicked() {
+                                    let p = self.startup_dir_edit.trim().to_string();
+                                    if p.is_empty() {
+                                        self.startup_dir.clear();
+                                        self.save_settings();
+                                        self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                                    } else if std::path::Path::new(&p).is_dir() {
+                                        self.startup_dir = p;
+                                        self.save_settings();
+                                        self.set_status("Directorio inicial actualizado".to_string());
+                                    } else {
+                                        self.set_status("La ruta no existe o no es un directorio".to_string());
+                                    }
+                                }
+                                if ui.button("Restablecer").clicked() {
+                                    self.startup_dir.clear();
+                                    self.startup_dir_edit.clear();
+                                    self.save_settings();
+                                    self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+
+                        // Custom shell
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Shell").color(text));
+                            ui.label(RichText::new("Comando de shell para nuevas pestañas. Vacío = shell por defecto del sistema.").color(muted).size(11.5));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Ruta").color(muted));
+                                ui.add(
+                                    TextEdit::singleline(&mut self.shell_command_edit)
+                                        .desired_width(300.0)
+                                        .hint_text("/usr/bin/fish"),
+                                );
+                                if ui.button("Aplicar").clicked() {
+                                    let p = self.shell_command_edit.trim().to_string();
+                                    if p.is_empty() {
+                                        self.shell_command.clear();
+                                        self.save_settings();
+                                        self.set_status("Shell por defecto del sistema".to_string());
+                                    } else if std::path::Path::new(&p).exists() {
+                                        self.shell_command = p;
+                                        self.save_settings();
+                                        self.set_status("Shell actualizada (se usa en nuevas pestañas)".to_string());
+                                    } else {
+                                        self.set_status("El ejecutable no existe".to_string());
+                                    }
+                                }
+                                if ui.button("Restablecer").clicked() {
+                                    self.shell_command.clear();
+                                    self.shell_command_edit.clear();
+                                    self.save_settings();
+                                    self.set_status("Shell por defecto del sistema".to_string());
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+
+                        // Selection behavior
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Selección").color(text));
+                            if ui
+                                .checkbox(&mut self.copy_on_select, "Copiar automáticamente al seleccionar")
+                                .changed()
+                            {
+                                self.save_settings();
+                            }
+                        });
+                        ui.add_space(8.0);
+
+                        // Cursor style
+                        ui.group(|ui| {
+                            ui.label(RichText::new("Cursor").color(text));
+                            ui.horizontal(|ui| {
+                                for (label, value) in [
+                                    ("Bloque", "block"),
+                                    ("Barra", "bar"),
+                                    ("Subrayado", "underline"),
+                                ] {
+                                    let selected = self.cursor_style == value;
+                                    if ui
+                                        .selectable_label(selected, RichText::new(label).color(if selected { accent } else { text }))
+                                        .clicked()
+                                    {
+                                        self.cursor_style = value.to_string();
+                                        self.save_settings();
+                                    }
+                                }
                             });
                         });
                     }
@@ -2836,9 +3050,16 @@ mod tests {
             font_size: 18.0,
             theme_name: "Nord".to_string(),
             max_scrollback: 9000,
+            startup_dir: "/tmp/proyectos".to_string(),
+            shell_command: "/usr/bin/fish".to_string(),
+            copy_on_select: true,
+            cursor_style: "bar".to_string(),
         };
         // write manually using same format
-        let content = format!("font_size={}\ntheme_name={}\nmax_scrollback={}\n", cfg.font_size, cfg.theme_name, cfg.max_scrollback);
+        let content = format!(
+            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\n",
+            cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style
+        );
         std::fs::write(&path, content).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let mut loaded = AppConfig::default();
@@ -2848,12 +3069,20 @@ mod tests {
                 "font_size" => loaded.font_size = v.trim().parse().unwrap(),
                 "theme_name" => loaded.theme_name = v.trim().to_string(),
                 "max_scrollback" => loaded.max_scrollback = v.trim().parse().unwrap(),
+                "startup_dir" => loaded.startup_dir = v.trim().to_string(),
+                "shell_command" => loaded.shell_command = v.trim().to_string(),
+                "copy_on_select" => loaded.copy_on_select = v.trim() == "true",
+                "cursor_style" => loaded.cursor_style = v.trim().to_string(),
                 _ => {}
             }
         }
         assert_eq!(loaded.font_size, 18.0);
         assert_eq!(loaded.theme_name, "Nord");
         assert_eq!(loaded.max_scrollback, 9000);
+        assert_eq!(loaded.startup_dir, "/tmp/proyectos");
+        assert_eq!(loaded.shell_command, "/usr/bin/fish");
+        assert!(loaded.copy_on_select);
+        assert_eq!(loaded.cursor_style, "bar");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

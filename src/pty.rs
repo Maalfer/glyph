@@ -15,7 +15,7 @@ pub struct PtyHandle {
 }
 
 impl PtyHandle {
-    pub fn spawn(shell: Option<String>, cols: u16, rows: u16) -> Result<Self> {
+    pub fn spawn(shell: Option<String>, cwd: Option<String>, cols: u16, rows: u16) -> Result<Self> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -70,8 +70,11 @@ impl PtyHandle {
                 cmd.env(key, val);
             }
         }
-        // Set cwd to home/user profile
-        if let Ok(home) = std::env::var("HOME") {
+        // Set cwd: user-configured startup dir > home/user profile
+        let requested_dir = cwd.filter(|p| std::path::Path::new(p).is_dir());
+        if let Some(dir) = requested_dir {
+            cmd.cwd(dir);
+        } else if let Ok(home) = std::env::var("HOME") {
             cmd.cwd(home);
         } else if let Ok(profile) = std::env::var("USERPROFILE") {
             cmd.cwd(profile);
