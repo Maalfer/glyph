@@ -627,6 +627,7 @@ impl GlyphApp {
         let events = ctx.input(|i| i.events.clone());
         let mut text_to_send = String::new();
         let mut paste_text: Option<String> = None;
+        let mut copy_event = false;
 
         for ev in events {
             match ev {
@@ -642,6 +643,9 @@ impl GlyphApp {
                     } else {
                         text_to_send.push_str(&t);
                     }
+                }
+                egui::Event::Copy => {
+                    copy_event = true;
                 }
                 egui::Event::Key {
                     key,
@@ -735,6 +739,13 @@ impl GlyphApp {
             };
             ctx.copy_text(text);
             self.set_status("Contenido copiado".to_string());
+        } else if copy_event {
+            // Some platforms/backends deliver Ctrl+C as Event::Copy.
+            // In a terminal, plain Ctrl+C must send SIGINT (ETX, 0x03), not copy.
+            let (ctrl_held, shift_held) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+            if ctrl_held && !shift_held && !text_to_send.contains('\u{03}') {
+                text_to_send.push('\u{03}');
+            }
         }
 
         if let Some(text) = paste_text {
@@ -751,6 +762,10 @@ impl GlyphApp {
                 tab.sel_end = None;
                 if text_to_send.contains('\u{03}') || text_to_send.contains('\u{04}') {
                     tab.sensitive_input = false;
+                }
+                if text_to_send.contains('\u{03}') {
+                    tab.line.clear();
+                    tab.suggestion = None;
                 }
             }
             if text_to_send.contains('\r') || text_to_send == "\r" {
