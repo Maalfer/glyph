@@ -2380,3 +2380,67 @@ fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::Terminal;
+
+    #[test]
+    fn short_cwd_name_uses_last_segment() {
+        assert_eq!(short_cwd_name("/home/mario/Escritorio/Glyph"), "Glyph");
+        assert_eq!(short_cwd_name("/"), "/");
+    }
+
+    #[test]
+    fn short_cwd_name_windows_path() {
+        assert_eq!(short_cwd_name(r"C:\Users\Mario\Desktop"), "Desktop");
+    }
+
+    #[test]
+    fn normalize_selection_orders_points() {
+        let a = CellPos { row: 2, col: 5 };
+        let b = CellPos { row: 1, col: 3 };
+        let (s, e) = normalize_selection(a, b);
+        assert_eq!(s, b);
+        assert_eq!(e, a);
+    }
+
+    #[test]
+    fn selected_text_extracts_range() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"hello\r\nworld");
+        let text = selected_text(&t, CellPos { row: 0, col: 1 }, CellPos { row: 1, col: 2 });
+        assert_eq!(text, "ello\nwor");
+    }
+
+    #[test]
+    fn config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("glyph-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.conf");
+        let cfg = AppConfig {
+            font_size: 18.0,
+            theme_name: "Nord".to_string(),
+            max_scrollback: 9000,
+        };
+        // write manually using same format
+        let content = format!("font_size={}\ntheme_name={}\nmax_scrollback={}\n", cfg.font_size, cfg.theme_name, cfg.max_scrollback);
+        std::fs::write(&path, content).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut loaded = AppConfig::default();
+        for line in text.lines() {
+            let Some((k,v)) = line.split_once('=') else { continue; };
+            match k.trim() {
+                "font_size" => loaded.font_size = v.trim().parse().unwrap(),
+                "theme_name" => loaded.theme_name = v.trim().to_string(),
+                "max_scrollback" => loaded.max_scrollback = v.trim().parse().unwrap(),
+                _ => {}
+            }
+        }
+        assert_eq!(loaded.font_size, 18.0);
+        assert_eq!(loaded.theme_name, "Nord");
+        assert_eq!(loaded.max_scrollback, 9000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

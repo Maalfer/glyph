@@ -1019,3 +1019,75 @@ impl<'a> Performer<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prints_basic_text() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"hello");
+        let lines = t.visible_lines();
+        let s: String = lines[0].0.iter().map(|c| c.c).collect();
+        assert!(s.starts_with("hello"));
+        assert_eq!(t.cursor.col, 5);
+        assert_eq!(t.cursor.row, 0);
+    }
+
+    #[test]
+    fn newline_and_carriage_return() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"hi\r\nthere");
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        let l1: String = t.visible_lines()[1].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("hi"));
+        assert!(l1.starts_with("there"));
+        assert_eq!(t.cursor.row, 1);
+    }
+
+    #[test]
+    fn clear_resets_screen_and_cursor() {
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes(b"hello");
+        t.scroll_view_up(0);
+        t.clear();
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert_eq!(l0, "          ");
+        assert_eq!(t.cursor.row, 0);
+        assert_eq!(t.cursor.col, 0);
+        assert_eq!(t.scroll_offset, 0);
+    }
+
+    #[test]
+    fn resize_keeps_content() {
+        let mut t = Terminal::new(5, 2);
+        t.advance_bytes(b"abc");
+        t.resize(8, 3);
+        let l0: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
+        assert!(l0.starts_with("abc"));
+        assert_eq!(t.cols, 8);
+        assert_eq!(t.rows, 3);
+    }
+
+    #[test]
+    fn sgr_sets_truecolor_and_reset() {
+        let mut t = Terminal::new(10, 2);
+        t.advance_bytes(b"\x1b[38;2;1;2;3mA\x1b[0mB");
+        let lines = t.visible_lines();
+        let a = lines[0].0[0];
+        let b = lines[0].0[1];
+        assert_eq!(a.c, 'A');
+        assert_eq!(a.fg, Color::rgb(1, 2, 3));
+        assert_eq!(b.c, 'B');
+        assert_eq!(b.fg, t.default_fg);
+    }
+
+    #[test]
+    fn cursor_movement_csi() {
+        let mut t = Terminal::new(10, 4);
+        t.advance_bytes(b"\x1b[2;3H"); // row 2, col 3 (1-based)
+        assert_eq!(t.cursor.row, 1);
+        assert_eq!(t.cursor.col, 2);
+    }
+}

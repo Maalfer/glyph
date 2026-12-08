@@ -30,5 +30,7 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev \
             libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --all
       - name: Build
         run: cargo build --release
