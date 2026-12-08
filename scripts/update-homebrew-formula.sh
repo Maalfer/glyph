@@ -12,9 +12,10 @@ INTEL_URL="${BASE_URL}/glyph-terminal-${VERSION}-macos-x86_64.tar.gz"
 DMG_URL="${BASE_URL}/glyph-terminal-${VERSION}-macos-universal.dmg"
 
 echo "Calculando SHA256 para version $VERSION"
-ARM_SHA=$(curl -Lsf "$ARM_URL" | shasum -a 256 | awk '{print $1}')
-INTEL_SHA=$(curl -Lsf "$INTEL_URL" | shasum -a 256 | awk '{print $1}')
-DMG_SHA=$(curl -Lsf "$DMG_URL" | shasum -a 256 | awk '{print $1}')
+# La red puede fallar a mitad de descarga: reintentar un par de veces.
+ARM_SHA=$(curl -Lsf --retry 3 --retry-delay 2 "$ARM_URL" | shasum -a 256 | awk '{print $1}')
+INTEL_SHA=$(curl -Lsf --retry 3 --retry-delay 2 "$INTEL_URL" | shasum -a 256 | awk '{print $1}')
+DMG_SHA=$(curl -Lsf --retry 3 --retry-delay 2 "$DMG_URL" | shasum -a 256 | awk '{print $1}')
 
 cat > Formula/glyph-terminal.rb <<RUBY
 class GlyphTerminal < Formula

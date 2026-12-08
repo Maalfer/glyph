@@ -1,7 +1,7 @@
 class GlyphTerminal < Formula
   desc "Modern Warp-style terminal emulator written in Rust"
   homepage "https://github.com/Maalfer/glyph"
-  version "0.1.20261208164459"
+  version "0.1.20261208165426"
   license "MIT"
 
   livecheck do
@@ -12,11 +12,11 @@ class GlyphTerminal < Formula
   on_macos do
     on_arm do
       url "https://github.com/Maalfer/glyph/releases/download/v#{version}/glyph-terminal-#{version}-macos-arm64.tar.gz"
-      sha256 "85f53641d523d2e1b2606d40029d3973675e3ebd01cd3ea4b404253e82ce517f"
+      sha256 "1ee97664f1e9ee33e8976ffa86844212a686274ca4be48b7c06fcfad6e9c4013"
     end
     on_intel do
       url "https://github.com/Maalfer/glyph/releases/download/v#{version}/glyph-terminal-#{version}-macos-x86_64.tar.gz"
-      sha256 "099103719465262ae432af76b2d5c07d20470122b8e851e949e43640d66e1526"
+      sha256 "d0f35d10b364ef6e4986a1509804a7f75ef692203f9bef8f1bb7630260a2deee"
     end
   end
 
