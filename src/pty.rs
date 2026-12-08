@@ -75,6 +75,30 @@ impl PtyHandle {
                 cmd.env(key, val);
             }
         }
+        // GUI launches (Dock, Finder, Launchpad) run with a minimal PATH that
+        // lacks Homebrew, so commands like `brew` would not exist inside the
+        // terminal. Two layers fix it:
+        //   1. Seed the common Homebrew prefixes into the inherited PATH.
+        //   2. Spawn known shells as login shells (-l) so the user's profile
+        //      rebuilds PATH exactly like Terminal.app does.
+        #[cfg(target_os = "macos")]
+        {
+            let path = std::env::var("PATH").unwrap_or_default();
+            if !path.contains("/opt/homebrew/bin") && !path.contains("/usr/local/bin") {
+                let seeded = format!(
+                    "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:{}",
+                    path
+                );
+                cmd.env("PATH", seeded);
+            }
+        }
+        if !cfg!(windows) {
+            let basename = shell.rsplit('/').next().unwrap_or(&shell).to_lowercase();
+            let login_shells = ["zsh", "bash", "fish", "dash", "sh", "ksh", "tcsh", "csh"];
+            if login_shells.contains(&basename.as_str()) {
+                cmd.arg("-l");
+            }
+        }
         // Set cwd: user-configured startup dir > home/user profile
         let requested_dir = cwd.filter(|p| std::path::Path::new(p).is_dir());
         if let Some(dir) = requested_dir {
