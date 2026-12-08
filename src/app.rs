@@ -1,3 +1,4 @@
+use crate::icons::{self, Icon};
 use crate::pty::PtyHandle;
 use crate::terminal::{Terminal, Theme};
 use eframe::egui::{
@@ -141,11 +142,12 @@ pub struct GlyphApp {
     themes: Vec<Theme>,
     show_settings: bool,
     settings_tab: SettingsTab,
-    status_message: Option<String>,
+    status_message: Option<(String, std::time::Instant)>,
     rename_open: bool,
     rename_text: String,
     color_open: bool,
     custom_color: String,
+    last_viewport_title: String,
 }
 
 impl GlyphApp {
@@ -170,7 +172,12 @@ impl GlyphApp {
             rename_text: String::new(),
             color_open: false,
             custom_color: String::new(),
+            last_viewport_title: String::new(),
         }
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_message = Some((msg.into(), std::time::Instant::now()));
     }
 
     fn active_tab(&self) -> &Tab {
@@ -190,9 +197,9 @@ impl GlyphApp {
                 self.tabs
                     .push(Tab::new(pty, cols, rows, &self.theme, index));
                 self.active = self.tabs.len() - 1;
-                self.status_message = Some(format!("Nueva pestaña {}", index + 1));
+                self.set_status(format!("Nueva pestaña {}", index + 1));
             }
-            Err(e) => self.status_message = Some(format!("No se pudo crear pestaña: {e}")),
+            Err(e) => self.set_status(format!("No se pudo crear pestaña: {e}")),
         }
     }
 
@@ -204,7 +211,7 @@ impl GlyphApp {
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
-        self.status_message = Some("Pestaña cerrada".to_string());
+        self.set_status("Pestaña cerrada".to_string());
     }
 
     fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
@@ -213,7 +220,7 @@ impl GlyphApp {
             tab.term.apply_theme(&theme);
         }
         setup_style(ctx, &theme);
-        self.status_message = Some(format!("Tema aplicado: {}", theme.name));
+        self.set_status(format!("Tema aplicado: {}", theme.name));
     }
 
     fn drain_active_pty(&mut self) -> bool {
@@ -423,14 +430,13 @@ impl GlyphApp {
                 _ => screen_to_text(&tab.term),
             };
             ctx.copy_text(text);
-            self.status_message = Some("Contenido copiado".to_string());
+            self.set_status("Contenido copiado".to_string());
         }
 
         if let Some(text) = paste_text {
             let tab = self.active_tab_mut();
             tab.sel_start = None;
             tab.sel_end = None;
-            tab.selecting = false;
             self.send_text(&text);
         }
 
@@ -439,7 +445,6 @@ impl GlyphApp {
                 let tab = self.active_tab_mut();
                 tab.sel_start = None;
                 tab.sel_end = None;
-                tab.selecting = false;
             }
             if text_to_send.contains('\r') || text_to_send == "\r" {
                 let line = self.active_tab().line.clone();
@@ -469,17 +474,18 @@ impl GlyphApp {
 
     fn render_tab_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("tab_bar")
-            .exact_height(44.0)
+            .exact_height(52.0)
             .frame(
                 egui::Frame::NONE
                     .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(10, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 9)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("⬡").color(ACCENT).size(18.0));
-                    ui.add_space(6.0);
-                    let tabs = self.tabs.len();
+                    let (logo_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    icons::paint(&ui.painter(), Icon::Logo, logo_rect, ACCENT);
+                    ui.add_space(10.0);
                     let mut switch_to: Option<usize> = None;
                     let mut close_idx: Option<usize> = None;
                     let mut rename_idx: Option<usize> = None;
@@ -491,104 +497,159 @@ impl GlyphApp {
                             for (i, tab) in self.tabs.iter().enumerate() {
                                 let active = i == self.active;
                                 let title = tab.display_title();
-                                let short = if title.chars().count() > 22 {
-                                    let mut s: String = title.chars().take(20).collect();
+                                let short = if title.chars().count() > 24 {
+                                    let mut s: String = title.chars().take(22).collect();
                                     s.push('…');
                                     s
                                 } else {
                                     title
                                 };
-                                let text = RichText::new(short)
-                                    .color(if active { TEXT } else { MUTED })
-                                    .size(12.5);
-                                let mut frame = egui::Frame::group(ui.style())
-                                    .fill(if active {
-                                        PANEL_2
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .inner_margin(egui::Margin::symmetric(10, 5))
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        if active { tab.color } else { BORDER },
-                                    ));
-                                if active {
-                                    frame = frame.fill(PANEL_2);
-                                }
-                                let resp = frame
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let (rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(8.0, 8.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(rect, 4.0, tab.color);
-                                            ui.add_space(5.0);
-                                            ui.label(text);
-                                        });
-                                    })
-                                    .response;
 
-                                if resp.double_clicked() {
-                                    rename_idx = Some(i);
+                                let font_id = FontId::monospace(13.0);
+                                let text_color = if active { TEXT } else { MUTED };
+                                let galley =
+                                    ui.painter()
+                                        .layout_no_wrap(short, font_id.clone(), text_color);
+
+                                let dot_size = 9.0;
+                                let icon_slot = 20.0;
+                                let icon_area = icon_slot * 3.0 + 6.0;
+                                let pad_x = 14.0;
+                                let width =
+                                    pad_x + dot_size + 9.0 + galley.size().x + icon_area + 8.0;
+                                let height = 34.0;
+                                let (rect, tab_resp) = ui.allocate_exact_size(
+                                    egui::vec2(width, height),
+                                    egui::Sense::click(),
+                                );
+                                let corner = 9.0;
+                                let hovered = tab_resp.hovered();
+                                let show_icons = active || hovered;
+
+                                // background
+                                let bg = if active {
+                                    blend_color(PANEL_2, tab.color, 0.16)
+                                } else if hovered {
+                                    PANEL_2
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(rect, corner, bg);
+                                // border
+                                let border_color = if active {
+                                    blend_color(tab.color, Color32::WHITE, 0.15)
+                                } else if hovered {
+                                    BORDER
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    corner,
+                                    Stroke::new(1.0_f32, border_color),
+                                    egui::StrokeKind::Inside,
+                                );
+                                // accent line on top for active tab
+                                if active {
+                                    let accent_rect = egui::Rect::from_min_max(
+                                        egui::pos2(rect.left() + corner * 0.6, rect.top() + 1.5),
+                                        egui::pos2(rect.right() - corner * 0.6, rect.top() + 3.5),
+                                    );
+                                    ui.painter().rect_filled(accent_rect, 1.25, tab.color);
                                 }
-                                if resp.secondary_clicked() {
-                                    rename_idx = Some(i);
+
+                                // color dot
+                                let dot_rect = egui::Rect::from_center_size(
+                                    egui::pos2(
+                                        rect.left() + pad_x + dot_size * 0.5,
+                                        rect.center().y,
+                                    ),
+                                    egui::vec2(dot_size, dot_size),
+                                );
+                                ui.painter().rect_filled(dot_rect, 3.0, tab.color);
+
+                                // title
+                                let text_pos = egui::pos2(
+                                    rect.left() + pad_x + dot_size + 9.0,
+                                    rect.center().y - galley.size().y * 0.5,
+                                );
+                                ui.painter().galley(text_pos, galley, text_color);
+
+                                // action icons inside the tab (right side)
+                                let icons_color = if active { TEXT } else { MUTED };
+                                let icons_origin = rect.right() - icon_area - 4.0;
+                                let mut icon_clicked = false;
+                                let actions: [(Icon, &str, usize); 3] = [
+                                    (Icon::Palette, "Color de esta pestaña", 0),
+                                    (Icon::Pencil, "Renombrar pestaña", 1),
+                                    (Icon::Close, "Cerrar pestaña", 2),
+                                ];
+                                for (icon, tip, slot) in actions {
+                                    let slot_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            icons_origin + slot as f32 * icon_slot,
+                                            rect.top(),
+                                        ),
+                                        egui::vec2(icon_slot, height),
+                                    );
+                                    let icon_id = ui.id().with(("tab_action", i, slot));
+                                    let icon_resp = ui
+                                        .interact(slot_rect, icon_id, egui::Sense::click())
+                                        .on_hover_text(tip);
+                                    if show_icons {
+                                        if icon_resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                slot_rect,
+                                                6.0,
+                                                Color32::from_white_alpha(18),
+                                            );
+                                        }
+                                        let icon_rect = egui::Rect::from_center_size(
+                                            slot_rect.center(),
+                                            egui::vec2(14.0, 14.0),
+                                        );
+                                        icons::paint(&ui.painter(), icon, icon_rect, icons_color);
+                                    }
+                                    if icon_resp.clicked() {
+                                        icon_clicked = true;
+                                        match slot {
+                                            0 => color_idx = Some(i),
+                                            1 => rename_idx = Some(i),
+                                            _ => close_idx = Some(i),
+                                        }
+                                    }
                                 }
-                                if resp.clicked() {
-                                    switch_to = Some(i);
+
+                                if !icon_clicked {
+                                    if tab_resp.double_clicked() {
+                                        rename_idx = Some(i);
+                                    } else if tab_resp.secondary_clicked() {
+                                        color_idx = Some(i);
+                                    } else if tab_resp.clicked() {
+                                        switch_to = Some(i);
+                                    }
                                 }
-                                ui.add_space(4.0);
-                                if ui
-                                    .small_button(RichText::new("🎨").size(11.0))
-                                    .on_hover_text("Color de esta pestaña")
-                                    .clicked()
-                                {
-                                    color_idx = Some(i);
-                                }
-                                if ui
-                                    .small_button(RichText::new("✎").size(11.0))
-                                    .on_hover_text(
-                                        "Renombrar pestaña (doble clic también funciona)",
-                                    )
-                                    .clicked()
-                                {
-                                    rename_idx = Some(i);
-                                }
-                                if ui
-                                    .small_button(RichText::new("✕").size(11.0))
-                                    .on_hover_text("Cerrar pestaña")
-                                    .clicked()
-                                {
-                                    close_idx = Some(i);
-                                }
-                                if i + 1 < tabs {
-                                    ui.add_space(4.0);
-                                }
+                                ui.add_space(10.0);
                             }
                         });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("⚙ Ajustes").size(12.0))
-                                    .fill(Color32::TRANSPARENT),
-                            )
+                        if icons::labeled_button(ui, Icon::Gear, "Ajustes", TEXT, None)
                             .on_hover_text("Abrir ajustes (Ctrl+,)")
                             .clicked()
                         {
                             self.show_settings = !self.show_settings;
                         }
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("＋ Nueva pestaña").size(12.0).color(ACCENT),
-                                )
-                                .stroke(Stroke::new(1.0_f32, ACCENT)),
-                            )
-                            .on_hover_text("Crear una nueva pestaña (Ctrl+T)")
-                            .clicked()
+                        ui.add_space(6.0);
+                        if icons::labeled_button(
+                            ui,
+                            Icon::Plus,
+                            "Nueva pestaña",
+                            ACCENT,
+                            Some(ACCENT),
+                        )
+                        .on_hover_text("Crear una nueva pestaña (Ctrl+T)")
+                        .clicked()
                         {
                             self.new_tab();
                         }
@@ -637,14 +698,12 @@ impl GlyphApp {
                     tab.term.scroll_view_up(lines * 3);
                     tab.sel_start = None;
                     tab.sel_end = None;
-                    tab.selecting = false;
                 } else if scroll_delta < 0.0 {
                     let lines = (((-scroll_delta) / self.cell_h).ceil() as usize).max(1);
                     let tab = self.active_tab_mut();
                     tab.term.scroll_view_down(lines * 3);
                     tab.sel_start = None;
                     tab.sel_end = None;
-                    tab.selecting = false;
                 }
 
                 let (response, painter) = ui.allocate_painter(avail, egui::Sense::click_and_drag());
@@ -659,24 +718,35 @@ impl GlyphApp {
                 // Mouse selection
                 if response.drag_started() {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let cell = pos_to_cell(pos, origin, self.cell_w, self.cell_h, self.active_tab().term.cols, self.active_tab().term.rows);
+                        let cell = pos_to_cell(
+                            pos,
+                            origin,
+                            self.cell_w,
+                            self.cell_h,
+                            self.active_tab().term.cols,
+                            self.active_tab().term.rows,
+                        );
                         let tab = self.active_tab_mut();
                         tab.sel_start = Some(cell);
                         tab.sel_end = Some(cell);
-                        tab.selecting = true;
                     }
                 }
                 if response.dragged() {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let cell = pos_to_cell(pos, origin, self.cell_w, self.cell_h, self.active_tab().term.cols, self.active_tab().term.rows);
+                        let cell = pos_to_cell(
+                            pos,
+                            origin,
+                            self.cell_w,
+                            self.cell_h,
+                            self.active_tab().term.cols,
+                            self.active_tab().term.rows,
+                        );
                         let tab = self.active_tab_mut();
                         tab.sel_end = Some(cell);
-                        tab.selecting = true;
                     }
                 }
                 if response.drag_stopped() {
                     let tab = self.active_tab_mut();
-                    tab.selecting = false;
                     if tab.sel_start == tab.sel_end {
                         tab.sel_start = None;
                         tab.sel_end = None;
@@ -686,7 +756,65 @@ impl GlyphApp {
                     let tab = self.active_tab_mut();
                     tab.sel_start = None;
                     tab.sel_end = None;
-                    tab.selecting = false;
+                }
+
+                // Context menu (right click)
+                let mut ctx_copy = false;
+                let mut ctx_paste = false;
+                let mut ctx_select_all = false;
+                let mut ctx_clear = false;
+                response.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
+                        ctx_copy = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
+                        ctx_paste = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Seleccionar todo").clicked() {
+                        ctx_select_all = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Limpiar selección").clicked() {
+                        ctx_clear = true;
+                        ui.close_menu();
+                    }
+                });
+                if ctx_copy {
+                    let tab = self.active_tab();
+                    let text = match (tab.sel_start, tab.sel_end) {
+                        (Some(s), Some(e)) if s != e => selected_text(&tab.term, s, e),
+                        _ => screen_to_text(&tab.term),
+                    };
+                    ctx.copy_text(text);
+                    self.set_status("Contenido copiado".to_string());
+                }
+                if ctx_paste {
+                    // Best-effort clipboard read on Linux
+                    if let Some(text) = read_clipboard_text() {
+                        let tab = self.active_tab_mut();
+                        tab.sel_start = None;
+                        tab.sel_end = None;
+                        self.send_text(&text);
+                        self.set_status("Texto pegado".to_string());
+                    } else {
+                        self.set_status("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
+                    }
+                }
+                if ctx_select_all {
+                    let tab = self.active_tab_mut();
+                    let last_row = tab.term.rows.saturating_sub(1);
+                    let last_col = tab.term.cols.saturating_sub(1);
+                    tab.sel_start = Some(CellPos { row: 0, col: 0 });
+                    tab.sel_end = Some(CellPos { row: last_row, col: last_col });
+                }
+                if ctx_clear {
+                    let tab = self.active_tab_mut();
+                    tab.sel_start = None;
+                    tab.sel_end = None;
                 }
 
                 if cols != self.active_tab().last_cols || rows != self.active_tab().last_rows {
@@ -726,16 +854,25 @@ impl GlyphApp {
                     }
 
                     // Selection highlight
-                    if let (Some(ss), Some(se)) = (self.active_tab().sel_start, self.active_tab().sel_end) {
+                    if let (Some(ss), Some(se)) =
+                        (self.active_tab().sel_start, self.active_tab().sel_end)
+                    {
                         let (s0, s1) = normalize_selection(ss, se);
                         if row_idx >= s0.row && row_idx <= s1.row {
                             let start_col = if row_idx == s0.row { s0.col } else { 0 };
-                            let end_col = if row_idx == s1.row { s1.col.min(self.active_tab().term.cols.saturating_sub(1)) } else { self.active_tab().term.cols.saturating_sub(1) };
+                            let end_col = if row_idx == s1.row {
+                                s1.col.min(self.active_tab().term.cols.saturating_sub(1))
+                            } else {
+                                self.active_tab().term.cols.saturating_sub(1)
+                            };
                             if start_col <= end_col {
                                 let x0 = origin.x + start_col as f32 * self.cell_w;
                                 let x1 = origin.x + (end_col + 1) as f32 * self.cell_w;
                                 painter.rect_filled(
-                                    egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, y + self.cell_h)),
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(x0, y),
+                                        egui::pos2(x1, y + self.cell_h),
+                                    ),
                                     0.0,
                                     Color32::from_rgba_unmultiplied(120, 140, 200, 70),
                                 );
@@ -868,7 +1005,7 @@ impl GlyphApp {
                 let t = text.trim().to_string();
                 if !t.is_empty() {
                     self.tabs[self.active].custom_title = Some(t);
-                    self.status_message = Some("Pestaña renombrada".to_string());
+                    self.set_status("Pestaña renombrada".to_string());
                 }
             }
             self.rename_open = open && !apply && !close;
@@ -923,8 +1060,7 @@ impl GlyphApp {
                             if let Some(c) = parse_hex_color(&custom) {
                                 picked = Some(c);
                             } else {
-                                self.status_message =
-                                    Some("Color inválido, usa #RRGGBB".to_string());
+                                self.set_status("Color inválido, usa #RRGGBB".to_string());
                             }
                         }
                     });
@@ -935,13 +1071,12 @@ impl GlyphApp {
                 });
             if let Some(c) = picked {
                 self.tabs[self.active].color = c;
-                self.status_message = Some("Color de pestaña actualizado".to_string());
+                self.set_status("Color de pestaña actualizado".to_string());
             }
             self.color_open = open;
             self.custom_color = custom;
         }
     }
-
 
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
@@ -949,7 +1084,7 @@ impl GlyphApp {
         }
         let mut open = self.show_settings;
         let accent = ACCENT;
-        egui::Window::new("⚙ Ajustes")
+        egui::Window::new("Ajustes")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -959,9 +1094,9 @@ impl GlyphApp {
             .show(ctx, |ui| {
                 ui.set_min_height(320.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Temas, RichText::new("🎨 Temas").color(TEXT));
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Apariencia, RichText::new("🔧 Apariencia").color(TEXT));
-                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Ayuda, RichText::new("❓ Ayuda").color(TEXT));
+                    settings_tab_button(ui, Icon::Palette, "Temas", self.settings_tab == SettingsTab::Temas, &mut self.settings_tab, SettingsTab::Temas);
+                    settings_tab_button(ui, Icon::Sliders, "Apariencia", self.settings_tab == SettingsTab::Apariencia, &mut self.settings_tab, SettingsTab::Apariencia);
+                    settings_tab_button(ui, Icon::Help, "Ayuda", self.settings_tab == SettingsTab::Ayuda, &mut self.settings_tab, SettingsTab::Ayuda);
                 });
                 ui.add_space(8.0);
                 ui.separator();
@@ -1234,13 +1369,6 @@ fn parse_hex_color(s: &str) -> Option<Color32> {
     Some(Color32::from_rgb(r, g, b))
 }
 
-fn current_dir_name() -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "~".to_string())
-}
-
 fn theme_description(name: &str) -> &'static str {
     match name {
         "Warp" => "Estilo Warp, oscuro y moderno",
@@ -1257,7 +1385,14 @@ fn to_color32(c: crate::terminal::Color) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
 }
 
-fn pos_to_cell(pos: egui::Pos2, origin: egui::Pos2, cell_w: f32, cell_h: f32, cols: usize, rows: usize) -> CellPos {
+fn pos_to_cell(
+    pos: egui::Pos2,
+    origin: egui::Pos2,
+    cell_w: f32,
+    cell_h: f32,
+    cols: usize,
+    rows: usize,
+) -> CellPos {
     let col = ((pos.x - origin.x) / cell_w).floor() as isize;
     let row = ((pos.y - origin.y) / cell_h).floor() as isize;
     let col = col.clamp(0, cols.saturating_sub(1) as isize) as usize;
@@ -1266,7 +1401,11 @@ fn pos_to_cell(pos: egui::Pos2, origin: egui::Pos2, cell_w: f32, cell_h: f32, co
 }
 
 fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) {
-    if (a.row, a.col) <= (b.row, b.col) { (a, b) } else { (b, a) }
+    if (a.row, a.col) <= (b.row, b.col) {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
@@ -1276,23 +1415,53 @@ fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
     for row in start.row..=end.row.min(lines.len().saturating_sub(1)) {
         let line = &lines[row].0;
         let c0 = if row == start.row { start.col } else { 0 };
-        let c1 = if row == end.row { end.col.min(line.len().saturating_sub(1)) } else { line.len().saturating_sub(1) };
-        if line.is_empty() { continue; }
+        let c1 = if row == end.row {
+            end.col.min(line.len().saturating_sub(1))
+        } else {
+            line.len().saturating_sub(1)
+        };
+        if line.is_empty() {
+            continue;
+        }
         let mut s = String::new();
         for c in c0..=c1.min(line.len().saturating_sub(1)) {
             s.push(line[c].c);
         }
         if row != end.row {
-            while s.ends_with(' ') { s.pop(); }
+            while s.ends_with(' ') {
+                s.pop();
+            }
             out.push_str(&s);
             out.push('\n');
         } else {
             // last line: trim trailing spaces only past selection end intent? keep as selected
-            while s.ends_with(' ') { s.pop(); }
+            while s.ends_with(' ') {
+                s.pop();
+            }
             out.push_str(&s);
         }
     }
     out
+}
+
+fn read_clipboard_text() -> Option<String> {
+    // Try wl-paste (Wayland), then xclip, then xsel
+    let candidates: [(&str, &[&str]); 3] = [
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-selection", "clipboard", "-o"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    for (cmd, args) in candidates {
+        if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).to_string();
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn screen_to_text(term: &Terminal) -> String {
@@ -1444,4 +1613,59 @@ fn setup_style(ctx: &egui::Context, theme: &Theme) {
     style.visuals.widgets.inactive.fg_stroke.color = to_color32(theme.fg);
     style.visuals.override_text_color = Some(to_color32(theme.fg));
     ctx.set_style(style);
+}
+
+fn settings_tab_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    current: &mut SettingsTab,
+    value: SettingsTab,
+) {
+    let font_id = FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id, TEXT);
+    let width = 16.0 + galley.size().x + 24.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
+
+    let bg = if selected {
+        PANEL_2
+    } else if response.hovered() {
+        Color32::from_white_alpha(10)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 5.0, bg);
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            5.0,
+            Stroke::new(1.0_f32, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        egui::vec2(13.0, 13.0),
+    );
+    icons::paint(
+        &ui.painter(),
+        icon,
+        icon_rect,
+        if selected { ACCENT } else { MUTED },
+    );
+    let text_pos = egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, TEXT);
+
+    if response.clicked() {
+        *current = value;
+    }
+}
+
+fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
