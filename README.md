@@ -82,7 +82,10 @@ de Gatekeeper tras la instalación para que el primer arranque funcione directam
 ### Windows (.exe)
 
 > [!NOTE]
-> Descarga el instalador `.exe` más reciente desde la página de [Releases](https://github.com/Maalfer/glyph/releases/latest).
+> Descarga el instalador más reciente desde la página de [Releases](https://github.com/Maalfer/glyph/releases/latest).
+
+- **`glyph-terminal-<versión>-windows-x86_64-setup.exe`** — instalador con asistente (Inno Setup): idioma, carpeta de destino, accesos directos en menú Inicio y escritorio (opcional), y desinstalador desde Panel de control.
+- **`glyph-terminal-<versión>-windows-x86_64.zip` / `.exe`** — versión portable, sin instalación: descomprime y ejecuta.
 
 ## Construir desde código
 
