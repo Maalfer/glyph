@@ -11,7 +11,7 @@ Terminal moderna en Rust.
 ### Linux (APT)
 
 ```bash
-echo "deb [trusted=yes] https://maalfer.github.io/glyph stable main" | sudo tee /etc/apt/sources.list.d/glyph-terminal.list
+echo "deb [arch=amd64 trusted=yes] https://maalfer.github.io/glyph stable main" | sudo tee /etc/apt/sources.list.d/glyph-terminal.list
 sudo apt update
 sudo apt install -y glyph-terminal libx11-6 libxcursor1 libxrandr2 libxi6 libgl1 libegl1 libxkbcommon0 libwayland-client0
 ```
