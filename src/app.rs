@@ -1456,31 +1456,6 @@ impl GlyphApp {
         if ctrl && shift && input.key_pressed(Key::D) {
             self.split_open = true;
         }
-        if ctrl && input.key_pressed(Key::Tab) {
-            if self.tabs.len() > 1 {
-                self.active =
-                    (self.active + if shift { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
-            }
-        }
-        if alt {
-            let digits = [
-                (Key::Num1, 0usize),
-                (Key::Num2, 1),
-                (Key::Num3, 2),
-                (Key::Num4, 3),
-                (Key::Num5, 4),
-                (Key::Num6, 5),
-                (Key::Num7, 6),
-                (Key::Num8, 7),
-                (Key::Num9, 8),
-            ];
-            for (key, idx) in digits {
-                if input.key_pressed(key) && idx < self.tabs.len() {
-                    self.active = idx;
-                    break;
-                }
-            }
-        }
         if ctrl && shift && input.key_pressed(Key::R) {
             self.rename_open = true;
             self.rename_text = self.active_tab().display_title();
@@ -1520,26 +1495,12 @@ impl GlyphApp {
             return true;
         }
         if m.ctrl && m.shift {
-            return matches!(key, Key::T | Key::W | Key::R | Key::D | Key::Tab);
+            return matches!(key, Key::T | Key::W | Key::R | Key::D);
         }
         if m.ctrl && !m.alt {
             return matches!(
                 key,
-                Key::Plus | Key::Minus | Key::Equals | Key::Num0 | Key::Comma | Key::Tab
-            );
-        }
-        if m.alt && !m.ctrl {
-            return matches!(
-                key,
-                Key::Num1
-                    | Key::Num2
-                    | Key::Num3
-                    | Key::Num4
-                    | Key::Num5
-                    | Key::Num6
-                    | Key::Num7
-                    | Key::Num8
-                    | Key::Num9
+                Key::Plus | Key::Minus | Key::Equals | Key::Num0 | Key::Comma
             );
         }
         false
@@ -1628,6 +1589,39 @@ impl GlyphApp {
                     }
                     if Self::is_app_shortcut(key, modifiers) {
                         continue;
+                    }
+                    // Ctrl+Tab / Ctrl+Shift+Tab: switch tabs
+                    if key == Key::Tab && modifiers.ctrl && !modifiers.alt {
+                        if self.tabs.len() > 1 {
+                            self.active =
+                                (self.active + if modifiers.shift { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
+                        }
+                        continue;
+                    }
+                    // Alt+Num1-9: switch to specific tab
+                    if modifiers.alt && !modifiers.ctrl {
+                        let digits = [
+                            (Key::Num1, 0usize),
+                            (Key::Num2, 1),
+                            (Key::Num3, 2),
+                            (Key::Num4, 3),
+                            (Key::Num5, 4),
+                            (Key::Num6, 5),
+                            (Key::Num7, 6),
+                            (Key::Num8, 7),
+                            (Key::Num9, 8),
+                        ];
+                        let mut tab_switched = false;
+                        for (k, idx) in digits {
+                            if key == k && idx < self.tabs.len() {
+                                self.active = idx;
+                                tab_switched = true;
+                                break;
+                            }
+                        }
+                        if tab_switched {
+                            continue;
+                        }
                     }
                     if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !in_alt_screen {
                         if self.active_pane().suggestion.is_some() {
@@ -2635,8 +2629,10 @@ impl GlyphApp {
                     "bar" => {
                         draw_block = false;
                         let w = (cell_w * 0.22).max(2.0);
+                        // Offset the bar cursor slightly to the right for better visual alignment with text
+                        let bar_offset = 1.0_f32;
                         let rect = egui::Rect::from_min_size(
-                            egui::pos2(cx, cy),
+                            egui::pos2(cx + bar_offset, cy),
                             egui::vec2(w, cell_h),
                         );
                         if window_focused {
@@ -2645,7 +2641,7 @@ impl GlyphApp {
                             painter.rect_stroke(
                                 rect,
                                 1.0,
-                                Stroke::new(1.5, cursor_color),
+                                Stroke::new(1.5_f32, cursor_color),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -2663,7 +2659,7 @@ impl GlyphApp {
                             painter.rect_stroke(
                                 rect,
                                 1.0,
-                                Stroke::new(1.5, cursor_color),
+                                Stroke::new(1.5_f32, cursor_color),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -2676,7 +2672,7 @@ impl GlyphApp {
                             painter.rect_stroke(
                                 cursor_rect,
                                 2.0,
-                                Stroke::new(1.5, cursor_color),
+                                Stroke::new(1.5_f32, cursor_color),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -3735,7 +3731,7 @@ fn window_control_button(
     ui.painter().rect_filled(rect, 0.0, bg);
 
     let c = rect.center();
-    let stroke = Stroke::new(1.2, icon);
+    let stroke = Stroke::new(1.2_f32, icon);
     match kind {
         WindowControl::Minimize => {
             ui.painter().line_segment(

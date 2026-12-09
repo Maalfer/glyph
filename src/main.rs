@@ -191,7 +191,10 @@ fn main() -> Result<()> {
         .with_app_id("glyph-terminal")
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([500.0, 300.0])
-        .with_decorations(false)
+        // On macOS: use borderless window for custom rounded corners
+        // On Linux: use system decorations (includes rounded corners from compositor)
+        // On Windows: use system decorations
+        .with_decorations(cfg!(target_os = "macos"))
         // Transparent surface on macOS so the rounded window corners (applied
         // natively in macos_window.rs) reveal the desktop instead of a black
         // square corner.
