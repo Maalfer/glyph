@@ -957,12 +957,20 @@ impl GlyphApp {
         setup_style(&cc.egui_ctx, &theme);
         let mut first = Tab::new(pty, cols, rows, &theme, 0);
         first.panes[0].term.max_scrollback = cfg.max_scrollback;
-        if let Some(cwd) = first.panes[0].pty.cwd() {
-            let n = short_cwd_name(&cwd);
-            if !n.is_empty() {
-                first.title = n;
-            }
-        }
+        first.new_tab_title_pending = true;
+        first.initial_cwd = first.panes[0].pty.cwd();
+        let cwd = first
+            .panes[0]
+            .pty
+            .cwd()
+            .or_else(|| first.panes[0].term.cwd());
+        let fallback = first.panes[0].term.title.clone();
+        first.title = resolve_tab_title(
+            &mut first.new_tab_title_pending,
+            &mut first.initial_cwd,
+            cwd,
+            fallback,
+        );
         init_commands(collect_commands());
         let app = Self {
             tabs: vec![first],
