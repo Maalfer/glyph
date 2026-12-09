@@ -760,6 +760,11 @@ struct Tab {
     title: String,
     custom_title: Option<String>,
     color: Option<Color32>,
+    /// A freshly opened tab keeps the "Nueva Pestaña - <cwd>" title until
+    /// its shell changes directory for the first time.
+    new_tab_title_pending: bool,
+    /// Directory the tab started in, used to detect that first `cd`.
+    initial_cwd: Option<String>,
 }
 
 impl Pane {
@@ -868,6 +873,8 @@ impl Tab {
             title: format!("Shell {}", index + 1),
             custom_title: None,
             color: None,
+            new_tab_title_pending: false,
+            initial_cwd: None,
         }
     }
 
@@ -1155,10 +1162,13 @@ impl GlyphApp {
         };
         match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
             Ok(pty) => {
+                let initial_cwd = pty.cwd();
                 self.wire_pty_wake(&pty);
                 let index = self.tabs.len();
                 let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
+                tab.new_tab_title_pending = true;
+                tab.initial_cwd = initial_cwd;
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.refresh_tab_titles();
@@ -1179,18 +1189,12 @@ impl GlyphApp {
                 .cwd()
                 .or_else(|| tab.active_pane().term.cwd());
             let fallback = tab.active_pane().term.title.clone();
-            let default_name = cwd
-                .as_deref()
-                .map(short_cwd_name)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    if fallback.trim().is_empty() {
-                        "Shell".to_string()
-                    } else {
-                        fallback
-                    }
-                });
-            tab.title = default_name;
+            tab.title = resolve_tab_title(
+                &mut tab.new_tab_title_pending,
+                &mut tab.initial_cwd,
+                cwd,
+                fallback,
+            );
         }
     }
 
@@ -1824,6 +1828,7 @@ impl GlyphApp {
                     let mut split_cols = false;
                     let mut split_rows = false;
                     let mut new_tab_clicked = false;
+                    let mut tab_state_changed = false;
 
                     egui::ScrollArea::horizontal()
                         .id_salt("tabs_scroll")
@@ -2083,23 +2088,29 @@ impl GlyphApp {
 
                     if split_cols {
                         self.split_active_pane(true);
+                        tab_state_changed = true;
                     }
                     if split_rows {
                         self.split_active_pane(false);
+                        tab_state_changed = true;
                     }
                     if new_tab_clicked {
                         self.new_tab();
+                        tab_state_changed = true;
                     }
                     if let Some(i) = switch_to {
                         self.active = i;
+                        tab_state_changed = true;
                     }
                     if let Some(i) = close_idx {
                         self.active = i;
                         self.close_tab();
+                        tab_state_changed = true;
                     }
                     if let Some(i) = uncolor_idx {
                         self.tabs[i].color = None;
                         self.set_status("Color de pestaña quitado".to_string());
+                        tab_state_changed = true;
                     }
                     if let Some(i) = color_idx {
                         self.active = i;
@@ -2108,11 +2119,21 @@ impl GlyphApp {
                             Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
                             None => "#7c6dff".to_string(),
                         };
+                        tab_state_changed = true;
                     }
                     if let Some(i) = rename_idx {
                         self.active = i;
                         self.rename_open = true;
                         self.rename_text = self.tabs[i].display_title();
+                        tab_state_changed = true;
+                    }
+                    if tab_state_changed {
+                        // Tab state is applied after the bar and terminal were
+                        // laid out for this frame. Schedule one follow-up frame
+                        // so the new selection/new/closed tab is visible
+                        // immediately instead of waiting for the next input
+                        // event (idle windows intentionally schedule no frames).
+                        ctx.request_repaint();
                     }
                     let _ = rename_idx;
                 });
@@ -2255,7 +2276,13 @@ impl GlyphApp {
                 }
 
                 if let Some(id) = focus_req {
+                    let changed = self.tabs[self.active].active_pane_id != id;
                     self.tabs[self.active].active_pane_id = id;
+                    if changed {
+                        // The cursor/active-pane highlight is painted before
+                        // this click is applied; repaint once to switch it.
+                        ctx.request_repaint();
+                    }
                 }
                 if let (Some(id), true) = (close_pane, !statuses.is_empty() || close_pane.is_some()) {
                     let _ = id;
@@ -3785,6 +3812,51 @@ fn looks_like_password_prompt(chunk: &[u8]) -> bool {
         || contains_ci(chunk, b"[sudo]")
 }
 
+/// Compute the visible title for a tab that is not manually renamed.
+///
+/// A freshly created tab keeps a temporary "Nueva Pestaña - <dir>" label. As
+/// soon as the shell changes directory for the first time, the label drops the
+/// prefix and starts following the current directory like older tabs do.
+fn resolve_tab_title(
+    new_tab_title_pending: &mut bool,
+    initial_cwd: &mut Option<String>,
+    cwd: Option<String>,
+    fallback: String,
+) -> String {
+    let default_name = match cwd
+        .as_deref()
+        .map(short_cwd_name)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => name,
+        // A brand-new tab starts in the home directory. If the OS has not
+        // reported the cwd yet, show "~" instead of a generic window title.
+        None if *new_tab_title_pending => "~".to_string(),
+        None if fallback.trim().is_empty() => "Shell".to_string(),
+        None => fallback,
+    };
+    if *new_tab_title_pending {
+        match (initial_cwd.as_deref(), cwd.as_deref()) {
+            // The shell changed directory: stop showing the temporary
+            // "Nueva Pestaña - <dir>" label and follow the cwd again.
+            (Some(initial), Some(current)) if initial != current => {
+                *new_tab_title_pending = false;
+            }
+            // The OS did not report a cwd at spawn time (e.g. Windows). Treat
+            // the first report as the startup directory, not a `cd`.
+            (None, Some(current)) => {
+                *initial_cwd = Some(current.to_string());
+            }
+            _ => {}
+        }
+    }
+    if *new_tab_title_pending {
+        format!("Nueva Pestaña - {default_name}")
+    } else {
+        default_name
+    }
+}
+
 fn short_cwd_name(path: &str) -> String {
     if path.is_empty() {
         return "Shell".to_string();
@@ -4759,6 +4831,94 @@ mod tests {
     #[test]
     fn short_cwd_name_windows_path() {
         assert_eq!(short_cwd_name(r"C:\Users\Mario\Desktop"), "Desktop");
+    }
+
+    #[test]
+    fn new_tab_title_keeps_prefix_until_first_cd() {
+        let mut pending = true;
+        let mut initial = Some("/tmp/proyectos".to_string());
+        let fallback = "Glyph Terminal".to_string();
+
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                Some("/tmp/proyectos".to_string()),
+                fallback.clone(),
+            ),
+            "Nueva Pestaña - proyectos"
+        );
+        assert!(pending);
+
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                Some("/tmp/proyectos/src".to_string()),
+                fallback,
+            ),
+            "src"
+        );
+        assert!(!pending);
+    }
+
+    #[test]
+    fn new_tab_title_without_known_cwd_uses_home_placeholder() {
+        let mut pending = true;
+        let mut initial = None;
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                None,
+                "Glyph Terminal".to_string(),
+            ),
+            "Nueva Pestaña - ~"
+        );
+        assert!(pending);
+        assert!(initial.is_none());
+    }
+
+    #[test]
+    fn new_tab_title_learns_first_reported_cwd() {
+        let mut pending = true;
+        let mut initial = None;
+        let fallback = "Glyph Terminal".to_string();
+
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                Some("/tmp/glyph".to_string()),
+                fallback.clone(),
+            ),
+            "Nueva Pestaña - glyph"
+        );
+        assert!(pending);
+        assert_eq!(initial.as_deref(), Some("/tmp/glyph"));
+
+        // Reporting the same startup directory is not a `cd`.
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                Some("/tmp/glyph".to_string()),
+                fallback.clone(),
+            ),
+            "Nueva Pestaña - glyph"
+        );
+        assert!(pending);
+
+        assert_eq!(
+            resolve_tab_title(
+                &mut pending,
+                &mut initial,
+                Some("/tmp/otro".to_string()),
+                fallback,
+            ),
+            "otro"
+        );
+        assert!(!pending);
     }
 
     #[test]
