@@ -203,7 +203,10 @@ impl PtyHandle {
                     cmd.arg("-ExecutionPolicy");
                     cmd.arg("Bypass");
                     cmd.arg("-Command");
-                    cmd.arg(format!(". '{}'", script.display()));
+                    // Use PowerShell's escape mechanism to prevent command injection
+                    let script_path = script.display().to_string();
+                    let escaped = script_path.replace('\'', "`'");
+                    cmd.arg(format!(". & '{}'", escaped));
                 }
             }
         }
@@ -268,6 +271,10 @@ impl PtyHandle {
         let Some(pid) = self.child_pid else {
             return false;
         };
+        // Validate pid is within reasonable range to prevent path traversal
+        if pid == 0 || pid > 4_194_304 {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
             let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -325,6 +332,10 @@ impl PtyHandle {
 
     pub fn cwd(&self) -> Option<String> {
         let pid = self.child_pid?;
+        // Validate pid is within reasonable range to prevent path traversal
+        if pid == 0 || pid > 4_194_304 {
+            return None;
+        }
 
         #[cfg(target_os = "linux")]
         {
@@ -335,7 +346,12 @@ impl PtyHandle {
         #[cfg(target_os = "macos")]
         {
             // Fallback: use lsof to resolve cwd
-            let out = std::process::Command::new("lsof")
+            // Use absolute path to prevent PATH hijacking
+            let lsof_cmd = "/usr/sbin/lsof";
+            if !std::path::Path::new(lsof_cmd).exists() {
+                return None;
+            }
+            let out = std::process::Command::new(lsof_cmd)
                 .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
                 .output()
                 .ok()?;

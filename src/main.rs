@@ -27,6 +27,11 @@ fn load_icon() -> Option<eframe::egui::viewport::IconData> {
 }
 
 fn shell_quote(value: &str) -> String {
+    // Reject values with control characters that could cause issues
+    if value.chars().any(|c| c.is_control()) {
+        // Return an empty string as a safe fallback
+        return String::new();
+    }
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

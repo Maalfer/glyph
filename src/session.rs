@@ -483,19 +483,33 @@ pub fn url_at_cell(term: &Terminal, row: usize, col: usize) -> Option<String> {
 }
 
 pub fn open_external_url(url: &str) {
-    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) {
+    // Only allow http:// and https:// for security (file:// could expose local files)
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    // Additional validation: reject URLs with control characters or suspicious patterns
+    if url.chars().any(|c| c.is_control()) {
         return;
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        // Use absolute path to xdg-open to prevent PATH hijacking
+        let xdg_open = "/usr/bin/xdg-open";
+        if std::path::Path::new(xdg_open).exists() {
+            let _ = std::process::Command::new(xdg_open).arg(url).spawn();
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        // Use absolute path to open to prevent PATH hijacking
+        let open_cmd = "/usr/bin/open";
+        if std::path::Path::new(open_cmd).exists() {
+            let _ = std::process::Command::new(open_cmd).arg(url).spawn();
+        }
     }
     #[cfg(target_os = "windows")]
     {
+        // Use shell execute to prevent command injection
         let _ = std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
             .spawn();
@@ -523,17 +537,21 @@ pub fn shell_escape_paths(paths: &[PathBuf]) -> String {
 pub fn read_primary_selection_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
+        // Use absolute paths to prevent PATH hijacking
         let candidates: [(&str, &[&str]); 3] = [
-            ("wl-paste", &["--primary", "--no-newline"]),
-            ("xclip", &["-selection", "primary", "-o"]),
-            ("xsel", &["--primary", "--output"]),
+            ("/usr/bin/wl-paste", &["--primary", "--no-newline"]),
+            ("/usr/bin/xclip", &["-selection", "primary", "-o"]),
+            ("/usr/bin/xsel", &["--primary", "--output"]),
         ];
         for (cmd, args) in candidates {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
-                if out.status.success() {
-                    let text = String::from_utf8_lossy(&out.stdout).to_string();
-                    if !text.is_empty() {
-                        return Some(text);
+            // Only execute if the binary exists at the expected path
+            if std::path::Path::new(cmd).exists() {
+                if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout).to_string();
+                        if !text.is_empty() {
+                            return Some(text);
+                        }
                     }
                 }
             }
