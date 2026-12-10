@@ -1585,8 +1585,6 @@ impl GlyphApp {
             return;
         }
         let shortcuts = self.shortcuts.clone();
-        let ctrl = input.modifiers.ctrl;
-        let alt = input.modifiers.alt;
 
         if shortcuts.pressed(Action::NewTab, &input) {
             self.new_tab();
@@ -1629,7 +1627,17 @@ impl GlyphApp {
             ctx.request_repaint();
         }
         if shortcuts.pressed(Action::ZoomIn, &input)
-            || (ctrl && !alt && input.key_pressed(Key::Plus))
+            || input.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::Plus,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd
+                )
+            })
         {
             self.font_size = (self.font_size + 1.0).min(32.0);
             self.save_settings();
@@ -1726,6 +1734,7 @@ impl GlyphApp {
                 egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat,
                     modifiers,
                     ..
                 } => {
@@ -1756,29 +1765,16 @@ impl GlyphApp {
                     if self.is_app_shortcut(key, modifiers) {
                         continue;
                     }
-                    // Alt+Num1-9: switch to specific tab
-                    if modifiers.alt && !modifiers.ctrl {
-                        let digits = [
-                            (Key::Num1, 0usize),
-                            (Key::Num2, 1),
-                            (Key::Num3, 2),
-                            (Key::Num4, 3),
-                            (Key::Num5, 4),
-                            (Key::Num6, 5),
-                            (Key::Num7, 6),
-                            (Key::Num8, 7),
-                            (Key::Num9, 8),
-                        ];
-                        let mut tab_switched = false;
-                        for (k, idx) in digits {
-                            if key == k && idx < self.tabs.len() {
+                    // Quick tab switching by number: Cmd+1..9 on macOS (leaving
+                    // Option+1..9 free for |, @, # on European layouts), Alt+1..9 elsewhere.
+                    if !repeat {
+                        if let Some(idx) =
+                            tab_number_shortcut_index(key, modifiers, cfg!(target_os = "macos"))
+                        {
+                            if idx < self.tabs.len() {
                                 self.active = idx;
-                                tab_switched = true;
-                                break;
+                                continue;
                             }
-                        }
-                        if tab_switched {
-                            continue;
                         }
                     }
                     if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !in_alt_screen {
@@ -2020,7 +2016,7 @@ impl GlyphApp {
                                 let height = bar_h;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
-                                    egui::Sense::click(),
+                                    egui::Sense::CLICK,
                                 );
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
@@ -2078,7 +2074,7 @@ impl GlyphApp {
                                 );
                                 let icon_id = ui.id().with(("tab_action", i, "close"));
                                 let icon_resp = ui
-                                    .interact(slot_rect, icon_id, egui::Sense::click())
+                                    .interact(slot_rect, icon_id, egui::Sense::CLICK)
                                     .on_hover_text("Cerrar pestaña");
                                 if show_icons {
                                     if icon_resp.hovered() {
@@ -2103,7 +2099,7 @@ impl GlyphApp {
                                         icons_color,
                                     );
                                 }
-                                if icon_resp.clicked() {
+                                if icon_resp.clicked_by(egui::PointerButton::Primary) {
                                     icon_clicked = true;
                                     close_idx = Some(i);
                                 }
@@ -2163,9 +2159,9 @@ impl GlyphApp {
                                 }
 
                                 if !icon_clicked {
-                                    if tab_resp.double_clicked() {
+                                    if tab_resp.double_clicked_by(egui::PointerButton::Primary) {
                                         rename_idx = Some(i);
-                                    } else if tab_resp.clicked() {
+                                    } else if tab_resp.clicked_by(egui::PointerButton::Primary) {
                                         switch_to = Some(i);
                                     }
                                 }
@@ -2174,7 +2170,7 @@ impl GlyphApp {
                             // "+" new tab button next to last tab
                             let plus_w = 56.0;
                             let (plus_rect, plus_resp) = ui
-                                .allocate_exact_size(egui::vec2(plus_w, bar_h), egui::Sense::click());
+                                .allocate_exact_size(egui::vec2(plus_w, bar_h), egui::Sense::CLICK);
                             let plus_hover = plus_resp.hovered();
                             let plus_bg = if plus_hover {
                                 hover_overlay(panel, 10)
@@ -2201,7 +2197,7 @@ impl GlyphApp {
                                     "Nueva pestaña ({})",
                                     self.shortcuts.binding(Action::NewTab).display()
                                 ))
-                                .clicked()
+                                .clicked_by(egui::PointerButton::Primary)
                             {
                                 new_tab_clicked = true;
                             }
@@ -2219,21 +2215,21 @@ impl GlyphApp {
                         let min_resp =
                             window_control_button(ui, btn_size, WindowControl::Minimize, panel, text);
 
-                        if close_resp.clicked() {
+                        if close_resp.clicked_by(egui::PointerButton::Primary) {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if max_resp.clicked() {
+                        if max_resp.clicked_by(egui::PointerButton::Primary) {
                             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                         }
-                        if min_resp.clicked() {
+                        if min_resp.clicked_by(egui::PointerButton::Primary) {
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
                         let (gear_rect, gear_resp) =
-                            ui.allocate_exact_size(egui::vec2(50.0, ui.available_height()), egui::Sense::click());
+                            ui.allocate_exact_size(egui::vec2(50.0, ui.available_height()), egui::Sense::CLICK);
                         let hovered = gear_resp.hovered();
                         if hovered {
                             ui.painter()
@@ -2241,7 +2237,7 @@ impl GlyphApp {
                         }
                         ui.painter().line_segment(
                             [gear_rect.left_top(), gear_rect.left_bottom()],
-                            Stroke::new(1.0, blend_color(border, panel, 0.55)),
+                            Stroke::new(1.0_f32, blend_color(border, panel, 0.55)),
                         );
                         let icon_rect = egui::Rect::from_center_size(
                             gear_rect.center(),
@@ -2258,7 +2254,7 @@ impl GlyphApp {
                                 "Ajustes ({})",
                                 self.shortcuts.binding(Action::OpenSettings).display()
                             ))
-                            .clicked()
+                            .clicked_by(egui::PointerButton::Primary)
                         {
                             self.show_settings = !self.show_settings;
                         }
@@ -2395,8 +2391,10 @@ impl GlyphApp {
                     ui.ctx().request_repaint();
                 }
 
-                let (response, painter) =
-                    ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+                let (response, painter) = ui.allocate_painter(
+                    ui.available_size(),
+                    egui::Sense::CLICK | egui::Sense::DRAG,
+                );
                 let area = response.rect;
                 let bg = to_color32(self.theme.bg);
                 painter.rect_filled(area, 0.0, bg);
@@ -2531,12 +2529,9 @@ impl GlyphApp {
         let pane_resp = ui.interact(
             rect,
             egui::Id::new(("glyph_pane", tab_index, pane.id)),
-            egui::Sense::click_and_drag(),
+            egui::Sense::CLICK | egui::Sense::DRAG,
         );
-        if is_active && (pane_resp.clicked() || pane_resp.drag_started() || pane_resp.dragged()) {
-            ui.memory_mut(|m| m.request_focus(pane_resp.id));
-        }
-        if pane_resp.clicked() {
+        if pane_resp.clicked_by(egui::PointerButton::Primary) {
             out.focus = true;
         }
 
@@ -3894,6 +3889,13 @@ impl eframe::App for GlyphApp {
             self.restore_window_state(ctx);
         }
         self.handle_escapes(ctx);
+        // Prevent egui keyboard focus navigation (Tab / Arrow keys) from landing
+        // on chrome widgets while typing commands in the terminal.
+        if !self.show_settings && !self.rename_open && !self.color_open && !self.split_open {
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        }
         self.handle_global_shortcuts(ctx);
         self.handle_input(ctx);
         self.update_viewport_title(ctx);
@@ -4063,7 +4065,7 @@ fn window_control_button(
     panel: Color32,
     fg: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::CLICK);
     let hovered = resp.hovered();
     let bg = match (kind, hovered) {
         (WindowControl::Close, true) => Color32::from_rgb(0xE8, 0x4B, 0x4B),
@@ -4293,7 +4295,7 @@ fn layout_interact(
                 )
             };
             let id = egui::Id::new(("glyph_split", tab_index, depth));
-            let resp = ui.interact(divider, id, egui::Sense::click_and_drag());
+            let resp = ui.interact(divider, id, egui::Sense::CLICK | egui::Sense::DRAG);
             let delta = resp.drag_delta();
             let dragged = resp.dragged();
             let hovered = resp.hovered();
@@ -5244,6 +5246,35 @@ fn is_light_theme(panel: Color32) -> bool {
     relative_luminance(panel) >= 0.5
 }
 
+/// Resolve quick tab-switching shortcut (`Cmd+1..9` on macOS, `Alt+1..9` elsewhere).
+/// Leaves `Option+1..9` free on macOS so European keyboards can type `|`, `@`, `#`.
+fn tab_number_shortcut_index(
+    key: Key,
+    modifiers: egui::Modifiers,
+    is_macos: bool,
+) -> Option<usize> {
+    let valid_mods = if is_macos {
+        modifiers.mac_cmd && !modifiers.ctrl && !modifiers.alt && !modifiers.shift
+    } else {
+        modifiers.alt && !modifiers.ctrl && !modifiers.shift && !modifiers.mac_cmd
+    };
+    if !valid_mods {
+        return None;
+    }
+    match key {
+        Key::Num1 => Some(0),
+        Key::Num2 => Some(1),
+        Key::Num3 => Some(2),
+        Key::Num4 => Some(3),
+        Key::Num5 => Some(4),
+        Key::Num6 => Some(5),
+        Key::Num7 => Some(6),
+        Key::Num8 => Some(7),
+        Key::Num9 => Some(8),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5665,5 +5696,44 @@ mod tests {
                 assert!(colored_active.top_accent.is_some());
             }
         }
+    }
+
+    #[test]
+    fn tab_number_shortcut_respects_platform_and_modifiers() {
+        let opt = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        let cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        let altgr = egui::Modifiers {
+            ctrl: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        // On macOS, Option+1/2/3 must pass through for |, @, # while Cmd+1/2/3 switches tabs.
+        assert_eq!(tab_number_shortcut_index(Key::Num1, opt, true), None);
+        assert_eq!(tab_number_shortcut_index(Key::Num2, opt, true), None);
+        assert_eq!(tab_number_shortcut_index(Key::Num1, cmd, true), Some(0));
+        assert_eq!(tab_number_shortcut_index(Key::Num3, cmd, true), Some(2));
+
+        // On Linux/Windows, Alt+1..9 switches tabs, while AltGr (Ctrl+Alt) or Shift does not.
+        assert_eq!(tab_number_shortcut_index(Key::Num2, opt, false), Some(1));
+        assert_eq!(tab_number_shortcut_index(Key::Num2, altgr, false), None);
+        assert_eq!(
+            tab_number_shortcut_index(
+                Key::Num2,
+                egui::Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..egui::Modifiers::NONE
+                },
+                false
+            ),
+            None
+        );
     }
 }

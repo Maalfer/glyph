@@ -56,6 +56,19 @@ impl Action {
         self as usize
     }
 
+    /// Whether holding the shortcut should repeat every frame (layout/zoom only).
+    pub fn is_repeatable(self) -> bool {
+        matches!(
+            self,
+            Action::ResizeLeft
+                | Action::ResizeRight
+                | Action::ResizeUp
+                | Action::ResizeDown
+                | Action::ZoomIn
+                | Action::ZoomOut
+        )
+    }
+
     /// Stable identifier used in the config file.
     pub fn id(self) -> &'static str {
         match self {
@@ -154,6 +167,7 @@ impl Binding {
             && self.ctrl == modifiers.ctrl
             && self.shift == modifiers.shift
             && self.alt == modifiers.alt
+            && !modifiers.mac_cmd
     }
 
     /// Pretty label for the UI: `Ctrl+Shift+T`, `Ctrl+Shift+→`.
@@ -297,9 +311,25 @@ impl Shortcuts {
     }
 
     /// True when the action was pressed this frame.
+    ///
+    /// Matches against the `modifiers` carried by each `Event::Key` rather than
+    /// the frame-end `input.modifiers` so typing e.g. `Tab` followed by `Ctrl`
+    /// within the same frame cannot falsely fire `Ctrl+Tab`.
     pub fn pressed(&self, action: Action, input: &egui::InputState) -> bool {
         let binding = self.binding(action);
-        binding.matches(binding.key, input.modifiers) && input.key_pressed(binding.key)
+        let allow_repeat = action.is_repeatable();
+        input.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } if (allow_repeat || !*repeat) && binding.matches(*key, *modifiers)
+            )
+        })
     }
 
     pub fn apply_config(&mut self, id: &str, value: &str) {
@@ -382,5 +412,63 @@ mod tests {
             s.try_set(Action::SplitHorizontal, duplicate),
             Ok(())
         );
+    }
+
+    #[test]
+    fn tab_then_ctrl_in_same_frame_does_not_trigger_next_tab() {
+        let s = Shortcuts::default();
+        let mut input = egui::InputState::default();
+        // End-of-frame modifiers reflect Ctrl held, while the Tab key event had no modifiers.
+        input.modifiers = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        input.events.push(egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(!s.pressed(Action::NextTab, &input));
+
+        // Actual Ctrl+Tab event triggers once, and ignores auto-repeat.
+        input.events.clear();
+        input.events.push(egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        });
+        assert!(!s.pressed(Action::NextTab, &input));
+
+        input.events.push(egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        });
+        assert!(s.pressed(Action::NextTab, &input));
+    }
+
+    #[test]
+    fn binding_rejects_macos_command_modifier() {
+        let b = Binding::new(Key::Num1, false, false, false);
+        assert!(!b.matches(
+            Key::Num1,
+            Modifiers {
+                mac_cmd: true,
+                command: true,
+                ..Modifiers::NONE
+            }
+        ));
     }
 }
