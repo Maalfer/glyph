@@ -11,6 +11,7 @@ pub enum Icon {
     Sliders,
     Help,
     Split,
+    Keyboard,
 }
 
 /// Paints a vector icon centered inside `rect`, scaled to fit.
@@ -134,6 +135,27 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
                 egui::Align2::CENTER_CENTER,
                 "?",
                 FontId::proportional(11.0 * s),
+                color,
+            );
+        }
+        Icon::Keyboard => {
+            // Keyboard body with a couple of key rows and a space bar.
+            let body = Rect::from_center_size(center, egui::vec2(13.0, 9.0) * s);
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Inside);
+            for i in 0..4 {
+                let x = -4.5 + i as f32 * 3.0;
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        center + vec2(x, -1.7) * s,
+                        egui::vec2(1.7, 1.7) * s,
+                    ),
+                    0.3,
+                    color,
+                );
+            }
+            painter.rect_filled(
+                Rect::from_center_size(center + vec2(0.0, 1.8) * s, egui::vec2(6.0, 1.7) * s),
+                0.4,
                 color,
             );
         }

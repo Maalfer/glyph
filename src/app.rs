@@ -1,6 +1,7 @@
 use crate::icons::{self, Icon};
 use crate::pty::PtyHandle;
 use crate::session;
+use crate::shortcuts::{Action, Binding, Shortcuts};
 use crate::terminal::{Cell, MouseMode, Terminal, Theme};
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke,
@@ -22,6 +23,7 @@ enum SettingsTab {
     Temas,
     Apariencia,
     Configuracion,
+    Atajos,
     Ayuda,
 }
 
@@ -40,6 +42,7 @@ struct AppConfig {
     window_fullscreen: bool,
     glyph_prompt: bool,
     prompt_style: String,
+    shortcuts: Shortcuts,
 }
 
 impl Default for AppConfig {
@@ -58,6 +61,7 @@ impl Default for AppConfig {
             window_fullscreen: false,
             glyph_prompt: true,
             prompt_style: "glyph".to_string(),
+            shortcuts: Shortcuts::default(),
         }
     }
 }
@@ -107,6 +111,10 @@ pub(crate) fn load_config() -> AppConfig {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
         let Some((k,v)) = line.split_once('=') else { continue; };
+        if let Some(name) = k.trim().strip_prefix("shortcut.") {
+            cfg.shortcuts.apply_config(name, v.trim());
+            continue;
+        }
         match k.trim() {
             "font_size" => if let Ok(v) = v.trim().parse::<f32>() { cfg.font_size = v.clamp(8.0, 32.0); },
             "theme_name" => {
@@ -644,7 +652,7 @@ fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
@@ -657,7 +665,8 @@ fn save_config(cfg: &AppConfig) {
         cfg.window_maximized,
         cfg.window_fullscreen,
         cfg.glyph_prompt,
-        cfg.prompt_style
+        cfg.prompt_style,
+        cfg.shortcuts.config_lines()
     );
     let _ = std::fs::write(&path, content);
     #[cfg(unix)]
@@ -748,6 +757,61 @@ impl PaneNode {
                 (None, Some(s)) => Some(s),
                 (None, None) => None,
             },
+        }
+    }
+
+    fn contains(node: &PaneNode, id: usize) -> bool {
+        match node {
+            PaneNode::Leaf(x) => *x == id,
+            PaneNode::Split { first, second, .. } => {
+                Self::contains(first, id) || Self::contains(second, id)
+            }
+        }
+    }
+
+    /// Move the divider that bounds the active pane along `want_vertical`
+    /// (true = left/right divider) in the direction of the arrow.
+    ///
+    /// The deepest matching split is resized first, so nested layouts behave
+    /// like tmux: the divider touching the focused pane moves, not the outer
+    /// one. Returns true when a matching split was found.
+    fn resize_pane(
+        node: &mut PaneNode,
+        target: usize,
+        want_vertical: bool,
+        positive: bool,
+        step: f32,
+    ) -> bool {
+        match node {
+            PaneNode::Leaf(_) => false,
+            PaneNode::Split {
+                vertical,
+                ratio,
+                first,
+                second,
+            } => {
+                let in_first = Self::contains(first, target);
+                let in_second = Self::contains(second, target);
+                if !in_first && !in_second {
+                    return false;
+                }
+                let deeper = if in_first {
+                    Self::resize_pane(first, target, want_vertical, positive, step)
+                } else {
+                    Self::resize_pane(second, target, want_vertical, positive, step)
+                };
+                if deeper {
+                    return true;
+                }
+                if *vertical == want_vertical {
+                    // Arrows move the divider itself: right/down increase the
+                    // ratio (the first child is the left/top one).
+                    let delta = if positive { step } else { -step };
+                    *ratio = (*ratio + delta).clamp(0.12, 0.88);
+                    return true;
+                }
+                false
+            }
         }
     }
 }
@@ -946,6 +1010,11 @@ pub struct GlyphApp {
     /// Set when a PTY produced output this frame; drives event-driven
     /// repaints so idle windows do not render at 60 FPS.
     pty_activity: bool,
+    shortcuts: Shortcuts,
+    /// Action whose shortcut is being recorded in the settings UI.
+    rebinding_shortcut: Option<Action>,
+    /// Inline error shown while recording (duplicate combination).
+    shortcut_error: Option<String>,
 }
 
 impl GlyphApp {
@@ -1011,6 +1080,9 @@ impl GlyphApp {
             glyph_prompt: cfg.glyph_prompt,
             prompt_style: cfg.prompt_style.clone(),
             pty_activity: false,
+            shortcuts: cfg.shortcuts.clone(),
+            rebinding_shortcut: None,
+            shortcut_error: None,
         };
         for tab in &app.tabs {
             for pane in &tab.panes {
@@ -1075,6 +1147,7 @@ impl GlyphApp {
             window_fullscreen: state.3,
             glyph_prompt: self.glyph_prompt,
             prompt_style: self.prompt_style.clone(),
+            shortcuts: self.shortcuts.clone(),
         });
         self.saved_window = state;
         self.saved_window_at = std::time::Instant::now();
@@ -1145,6 +1218,73 @@ impl GlyphApp {
         let id = self.tabs[self.active].active_pane_id;
         self.tabs[self.active].remove_pane(id);
         self.set_status("Panel cerrado".to_string());
+    }
+
+    /// Keyboard resizing of the active split (Ctrl+Shift+arrows by default).
+    fn resize_active_pane(&mut self, action: Action, ctx: &egui::Context) {
+        let want_vertical = matches!(action, Action::ResizeLeft | Action::ResizeRight);
+        let positive = matches!(action, Action::ResizeRight | Action::ResizeDown);
+        let pane_id = self.tabs[self.active].active_pane_id;
+        if PaneNode::resize_pane(
+            &mut self.tabs[self.active].root,
+            pane_id,
+            want_vertical,
+            positive,
+            0.04,
+        ) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Record the next key combination pressed while the settings UI is
+    /// waiting for one. Escape cancels recording.
+    fn capture_shortcut(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.rebinding_shortcut else {
+            return;
+        };
+        let events = ctx.input(|i| i.events.clone());
+        for ev in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = ev
+            else {
+                continue;
+            };
+            if key == Key::Escape {
+                self.rebinding_shortcut = None;
+                self.shortcut_error = None;
+                return;
+            }
+            let binding = Binding::new(key, modifiers.ctrl, modifiers.shift, modifiers.alt);
+            // A shortcut without any modifier would make the terminal unusable
+            // (every letter would trigger an app action); function keys are
+            // still allowed on their own.
+            let is_function_key = key.name().starts_with('F')
+                && key.name().len() > 1
+                && key.name()[1..].chars().all(|c| c.is_ascii_digit());
+            if !binding.ctrl && !binding.shift && !binding.alt && !is_function_key {
+                self.shortcut_error =
+                    Some("Añade al menos Ctrl, Alt o Shift a la combinación".to_string());
+                continue;
+            }
+            match self.shortcuts.try_set(action, binding) {
+                Ok(()) => {
+                    self.rebinding_shortcut = None;
+                    self.shortcut_error = None;
+                    self.save_settings();
+                    self.set_status(format!("Atajo actualizado: {}", action.label()));
+                }
+                Err(other) => {
+                    self.shortcut_error = Some(format!(
+                        "Esa combinación ya está asignada a «{}»",
+                        other.label()
+                    ));
+                }
+            }
+        }
     }
 
     fn new_tab(&mut self) {
@@ -1232,6 +1372,7 @@ impl GlyphApp {
             window_fullscreen: self.saved_window.3,
             glyph_prompt: self.glyph_prompt,
             prompt_style: self.prompt_style.clone(),
+            shortcuts: self.shortcuts.clone(),
         });
     }
 
@@ -1443,41 +1584,68 @@ impl GlyphApp {
         if self.show_settings || self.rename_open || self.color_open || self.split_open {
             return;
         }
+        let shortcuts = self.shortcuts.clone();
         let ctrl = input.modifiers.ctrl;
         let alt = input.modifiers.alt;
-        let shift = input.modifiers.shift;
 
-        if ctrl && shift && input.key_pressed(Key::T) {
+        if shortcuts.pressed(Action::NewTab, &input) {
             self.new_tab();
         }
-        if ctrl && shift && input.key_pressed(Key::W) {
+        if shortcuts.pressed(Action::CloseTab, &input) {
             self.close_tab();
         }
-        if ctrl && shift && input.key_pressed(Key::D) {
+        if shortcuts.pressed(Action::SplitVertical, &input) {
+            self.split_active_pane(true);
+        }
+        if shortcuts.pressed(Action::SplitHorizontal, &input) {
+            self.split_active_pane(false);
+        }
+        if shortcuts.pressed(Action::SplitMenu, &input) {
             self.split_open = true;
         }
-        if ctrl && shift && input.key_pressed(Key::R) {
+        if shortcuts.pressed(Action::ClosePane, &input) {
+            self.close_active_pane();
+        }
+        if shortcuts.pressed(Action::RenameTab, &input) {
             self.rename_open = true;
             self.rename_text = self.active_tab().display_title();
         }
-        if ctrl && !alt {
-            if input.key_pressed(Key::Plus) || input.key_pressed(Key::Equals) {
-                self.font_size = (self.font_size + 1.0).min(32.0);
-                self.save_settings();
-                ctx.request_repaint();
-            }
-            if input.key_pressed(Key::Minus) {
-                self.font_size = (self.font_size - 1.0).max(8.0);
-                self.save_settings();
-                ctx.request_repaint();
-            }
-            if input.key_pressed(Key::Num0) {
-                self.font_size = 14.0;
-                self.save_settings();
-                ctx.request_repaint();
+        for action in [
+            Action::ResizeLeft,
+            Action::ResizeRight,
+            Action::ResizeUp,
+            Action::ResizeDown,
+        ] {
+            if shortcuts.pressed(action, &input) {
+                self.resize_active_pane(action, ctx);
             }
         }
-        if ctrl && input.key_pressed(Key::Comma) {
+        if shortcuts.pressed(Action::NextTab, &input) && self.tabs.len() > 1 {
+            self.active = (self.active + 1) % self.tabs.len();
+            ctx.request_repaint();
+        }
+        if shortcuts.pressed(Action::PrevTab, &input) && self.tabs.len() > 1 {
+            self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+            ctx.request_repaint();
+        }
+        if shortcuts.pressed(Action::ZoomIn, &input)
+            || (ctrl && !alt && input.key_pressed(Key::Plus))
+        {
+            self.font_size = (self.font_size + 1.0).min(32.0);
+            self.save_settings();
+            ctx.request_repaint();
+        }
+        if shortcuts.pressed(Action::ZoomOut, &input) {
+            self.font_size = (self.font_size - 1.0).max(8.0);
+            self.save_settings();
+            ctx.request_repaint();
+        }
+        if shortcuts.pressed(Action::ZoomReset, &input) {
+            self.font_size = 14.0;
+            self.save_settings();
+            ctx.request_repaint();
+        }
+        if shortcuts.pressed(Action::OpenSettings, &input) {
             self.show_settings = !self.show_settings;
         }
         // F11 toggles fullscreen (Windows convention). Registered as an app
@@ -1489,19 +1657,17 @@ impl GlyphApp {
     }
 
     /// Shortcuts owned by the app chrome — never forwarded to the PTY.
-    fn is_app_shortcut(key: Key, m: egui::Modifiers) -> bool {
+    fn is_app_shortcut(&self, key: Key, m: egui::Modifiers) -> bool {
         // F11 toggles fullscreen on Windows.
         if cfg!(windows) && key == Key::F11 {
             return true;
         }
-        if m.ctrl && m.shift {
-            return matches!(key, Key::T | Key::W | Key::R | Key::D);
+        if self.shortcuts.is_bound(key, m) {
+            return true;
         }
-        if m.ctrl && !m.alt {
-            return matches!(
-                key,
-                Key::Plus | Key::Minus | Key::Equals | Key::Num0 | Key::Comma
-            );
+        // Legacy Ctrl++ alias for zoom-in (Ctrl+= is the configurable binding).
+        if m.ctrl && !m.alt && key == Key::Plus {
+            return true;
         }
         false
     }
@@ -1587,15 +1753,7 @@ impl GlyphApp {
                     {
                         continue;
                     }
-                    if Self::is_app_shortcut(key, modifiers) {
-                        continue;
-                    }
-                    // Ctrl+Tab / Ctrl+Shift+Tab: switch tabs
-                    if key == Key::Tab && modifiers.ctrl && !modifiers.alt {
-                        if self.tabs.len() > 1 {
-                            self.active =
-                                (self.active + if modifiers.shift { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
-                        }
+                    if self.is_app_shortcut(key, modifiers) {
                         continue;
                     }
                     // Alt+Num1-9: switch to specific tab
@@ -2032,7 +2190,13 @@ impl GlyphApp {
                                 plus_icon_rect,
                                 if plus_hover { accent } else { text },
                             );
-                            if plus_resp.on_hover_text("Nueva pestaña (Ctrl+T)").clicked() {
+                            if plus_resp
+                                .on_hover_text(format!(
+                                    "Nueva pestaña ({})",
+                                    self.shortcuts.binding(Action::NewTab).display()
+                                ))
+                                .clicked()
+                            {
                                 new_tab_clicked = true;
                             }
                         });
@@ -2083,7 +2247,13 @@ impl GlyphApp {
                             icon_rect,
                             if hovered { accent } else { text },
                         );
-                        if gear_resp.on_hover_text("Ajustes (Ctrl+,)").clicked() {
+                        if gear_resp
+                            .on_hover_text(format!(
+                                "Ajustes ({})",
+                                self.shortcuts.binding(Action::OpenSettings).display()
+                            ))
+                            .clicked()
+                        {
                             self.show_settings = !self.show_settings;
                         }
                     });
@@ -3111,6 +3281,9 @@ impl GlyphApp {
         if !self.show_settings {
             return;
         }
+        if self.settings_tab == SettingsTab::Atajos {
+            self.capture_shortcut(ctx);
+        }
         let accent = accent;
         let mut header_close = false;
         let mut close = false;
@@ -3134,6 +3307,7 @@ impl GlyphApp {
                     settings_tab_button(ui, Icon::Palette, "Temas", self.settings_tab == SettingsTab::Temas, &mut self.settings_tab, SettingsTab::Temas);
                     settings_tab_button(ui, Icon::Sliders, "Apariencia", self.settings_tab == SettingsTab::Apariencia, &mut self.settings_tab, SettingsTab::Apariencia);
                     settings_tab_button(ui, Icon::Gear, "Configuración", self.settings_tab == SettingsTab::Configuracion, &mut self.settings_tab, SettingsTab::Configuracion);
+                    settings_tab_button(ui, Icon::Keyboard, "Atajos", self.settings_tab == SettingsTab::Atajos, &mut self.settings_tab, SettingsTab::Atajos);
                     settings_tab_button(ui, Icon::Help, "Ayuda", self.settings_tab == SettingsTab::Ayuda, &mut self.settings_tab, SettingsTab::Ayuda);
                 });
                 ui.add_space(8.0);
@@ -3409,6 +3583,149 @@ impl GlyphApp {
                             });
                         });
                     }
+                    SettingsTab::Atajos => {
+                        ui.label(RichText::new("Atajos de teclado").color(accent).strong());
+                        ui.label(
+                            RichText::new("Haz clic en una combinación y pulsa la nueva. Esc cancela la grabación. Los atajos se guardan al instante.")
+                                .color(muted)
+                                .size(11.5),
+                        );
+                        if let Some(action) = self.rebinding_shortcut {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Grabando «{}»: pulsa la combinación (Esc para cancelar).",
+                                    action.label()
+                                ))
+                                .color(accent)
+                                .size(11.5),
+                            );
+                        }
+                        if let Some(err) = &self.shortcut_error {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(err)
+                                    .color(Color32::from_rgb(0xe8, 0x4b, 0x4b))
+                                    .size(11.5),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        let groups: [(&str, &[Action]); 4] = [
+                            (
+                                "Pestañas",
+                                &[
+                                    Action::NewTab,
+                                    Action::CloseTab,
+                                    Action::NextTab,
+                                    Action::PrevTab,
+                                    Action::RenameTab,
+                                ],
+                            ),
+                            (
+                                "Paneles (tmux)",
+                                &[
+                                    Action::SplitVertical,
+                                    Action::SplitHorizontal,
+                                    Action::SplitMenu,
+                                    Action::ClosePane,
+                                ],
+                            ),
+                            (
+                                "Redimensionar paneles",
+                                &[
+                                    Action::ResizeLeft,
+                                    Action::ResizeRight,
+                                    Action::ResizeUp,
+                                    Action::ResizeDown,
+                                ],
+                            ),
+                            (
+                                "Aplicación",
+                                &[
+                                    Action::OpenSettings,
+                                    Action::ZoomIn,
+                                    Action::ZoomOut,
+                                    Action::ZoomReset,
+                                ],
+                            ),
+                        ];
+                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            for (title, actions) in groups {
+                                ui.group(|ui| {
+                                    ui.label(RichText::new(title).color(accent).strong());
+                                    ui.add_space(4.0);
+                                    for action in actions {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [250.0, 22.0],
+                                                egui::Label::new(
+                                                    RichText::new(action.label())
+                                                        .color(text)
+                                                        .size(11.5),
+                                                ),
+                                            );
+                                            let capturing =
+                                                self.rebinding_shortcut == Some(*action);
+                                            let label = if capturing {
+                                                "Pulsa una combinación…".to_string()
+                                            } else {
+                                                self.shortcuts.binding(*action).display()
+                                            };
+                                            let btn = egui::Button::new(
+                                                RichText::new(label).monospace().color(
+                                                    if capturing { accent } else { text },
+                                                ),
+                                            )
+                                            .min_size(egui::vec2(180.0, 24.0));
+                                            if ui.add(btn).clicked() {
+                                                self.rebinding_shortcut = Some(*action);
+                                                self.shortcut_error = None;
+                                            }
+                                            let is_default =
+                                                self.shortcuts.binding(*action)
+                                                    == action.default_binding();
+                                            if ui
+                                                .add_enabled(
+                                                    !is_default,
+                                                    egui::Button::new(
+                                                        RichText::new("↺")
+                                                            .color(if is_default {
+                                                                muted
+                                                            } else {
+                                                                text
+                                                            }),
+                                                    ),
+                                                )
+                                                .on_hover_text("Restablecer atajo predeterminado")
+                                                .clicked()
+                                            {
+                                                self.shortcuts.reset(*action);
+                                                self.rebinding_shortcut = None;
+                                                self.shortcut_error = None;
+                                                self.save_settings();
+                                                self.set_status(format!(
+                                                    "Atajo restablecido: {}",
+                                                    action.label()
+                                                ));
+                                            }
+                                        });
+                                    }
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        if ui
+                            .button("Restablecer todos los atajos")
+                            .clicked()
+                        {
+                            self.shortcuts = Shortcuts::default();
+                            self.rebinding_shortcut = None;
+                            self.shortcut_error = None;
+                            self.save_settings();
+                            self.set_status("Atajos restablecidos".to_string());
+                        }
+                    }
                     SettingsTab::Ayuda => {
                         ui.label(RichText::new("Ayuda rápida").color(accent).strong());
                         ui.add_space(12.0);
@@ -3416,26 +3733,50 @@ impl GlyphApp {
                             ui.group(|ui| {
                                 ui.label(RichText::new("Atajos de teclado").color(text).strong());
                                 ui.add_space(6.0);
-                                let items = [
-                                    ("Ctrl+Shift+T", "Nueva pestaña"),
-                                    ("Ctrl+Shift+W", "Cerrar pestaña"),
-                                    ("Ctrl+Tab / Ctrl+Shift+Tab", "Cambiar de pestaña"),
-                                    ("Alt+1..9", "Ir a pestaña específica"),
-                                    ("Ctrl+Shift+R", "Renombrar pestaña"),
-                                    ("Ctrl+Shift+D / clic derecho", "Dividir panel (tmux)"),
-                                    ("Doble clic en pestaña", "Renombrar"),
-                                    ("Tab", "Aceptar sugerencia inline"),
-                                    ("↑ / ↓", "Historial de comandos"),
-                                    ("Ctrl+Shift+C / V", "Copiar / pegar"),
-                                    ("Ctrl+,", "Abrir ajustes"),
-                                    ("Ctrl+= / Ctrl+- / Ctrl+0", "Zoom de fuente"),
-                                    ("Ctrl+scroll", "Zoom continuo"),
+                                let items: [(String, &str); 15] = [
+                                    (self.shortcuts.binding(Action::NewTab).display(), "Nueva pestaña"),
+                                    (self.shortcuts.binding(Action::CloseTab).display(), "Cerrar pestaña"),
+                                    (
+                                        format!(
+                                            "{} / {}",
+                                            self.shortcuts.binding(Action::NextTab).display(),
+                                            self.shortcuts.binding(Action::PrevTab).display()
+                                        ),
+                                        "Cambiar de pestaña",
+                                    ),
+                                    ("Alt+1..9".to_string(), "Ir a pestaña específica"),
+                                    (self.shortcuts.binding(Action::RenameTab).display(), "Renombrar pestaña"),
+                                    (
+                                        self.shortcuts.binding(Action::SplitVertical).display(),
+                                        "Dividir en vertical",
+                                    ),
+                                    (
+                                        self.shortcuts.binding(Action::SplitHorizontal).display(),
+                                        "Dividir en horizontal",
+                                    ),
+                                    (
+                                        format!(
+                                            "{} / {} / {} / {}",
+                                            self.shortcuts.binding(Action::ResizeLeft).display(),
+                                            self.shortcuts.binding(Action::ResizeRight).display(),
+                                            self.shortcuts.binding(Action::ResizeUp).display(),
+                                            self.shortcuts.binding(Action::ResizeDown).display()
+                                        ),
+                                        "Mover divisores",
+                                    ),
+                                    ("Clic derecho".to_string(), "Menú de pestaña"),
+                                    ("Doble clic en pestaña".to_string(), "Renombrar"),
+                                    ("Tab".to_string(), "Aceptar sugerencia inline"),
+                                    ("↑ / ↓".to_string(), "Historial de comandos"),
+                                    ("Ctrl+Shift+C / V".to_string(), "Copiar / pegar"),
+                                    (self.shortcuts.binding(Action::OpenSettings).display(), "Abrir ajustes"),
+                                    ("Ctrl+scroll".to_string(), "Zoom continuo"),
                                 ];
                                 ui.columns(2, |cols| {
                                     for (i, (k, v)) in items.iter().enumerate() {
                                         let col = if i < items.len() / 2 { &mut cols[0] } else { &mut cols[1] };
                                         col.horizontal(|ui| {
-                                            ui.label(RichText::new(*k).color(accent).monospace().size(11.5));
+                                            ui.label(RichText::new(k).color(accent).monospace().size(11.5));
                                             ui.label(RichText::new("—").color(muted));
                                             ui.label(RichText::new(*v).color(text).size(11.5));
                                         });
@@ -4827,6 +5168,52 @@ mod tests {
     use crate::terminal::Terminal;
 
     #[test]
+    fn resize_pane_moves_nearest_matching_divider() {
+        let mut root = PaneNode::Split {
+            vertical: true,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Split {
+                vertical: false,
+                ratio: 0.5,
+                first: Box::new(PaneNode::Leaf(0)),
+                second: Box::new(PaneNode::Leaf(1)),
+            }),
+            second: Box::new(PaneNode::Leaf(2)),
+        };
+
+        // Arrow up with pane 0 focused: the inner horizontal divider moves up.
+        assert!(PaneNode::resize_pane(&mut root, 0, false, false, 0.04));
+        let PaneNode::Split { first, ratio, .. } = &root else {
+            panic!("root split");
+        };
+        assert!((*ratio - 0.5).abs() < 1e-6, "outer divider must not move");
+        let PaneNode::Split { ratio, .. } = first.as_ref() else {
+            panic!("inner split");
+        };
+        assert!((*ratio - 0.46).abs() < 1e-6);
+
+        // Arrow right with pane 0 focused: only the outer vertical divider matches.
+        assert!(PaneNode::resize_pane(&mut root, 0, true, true, 0.04));
+        let PaneNode::Split { ratio, .. } = &root else {
+            panic!("root split");
+        };
+        assert!((*ratio - 0.54).abs() < 1e-6);
+
+        // A pane that is not in a split of the requested orientation is a no-op.
+        let mut lone = PaneNode::Split {
+            vertical: false,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Leaf(0)),
+            second: Box::new(PaneNode::Leaf(1)),
+        };
+        assert!(!PaneNode::resize_pane(&mut lone, 0, true, true, 0.04));
+        let PaneNode::Split { ratio, .. } = &lone else {
+            panic!("split");
+        };
+        assert!((*ratio - 0.5).abs() < 1e-6, "horizontal resize is a no-op");
+    }
+
+    #[test]
     fn short_cwd_name_uses_last_segment() {
         assert_eq!(short_cwd_name("/home/mario/Escritorio/Glyph"), "Glyph");
         assert_eq!(short_cwd_name("/"), "/");
@@ -5081,6 +5468,7 @@ mod tests {
             window_fullscreen: false,
             glyph_prompt: true,
             prompt_style: "glyph".to_string(),
+            shortcuts: Shortcuts::default(),
         };
         // write manually using same format
         let content = format!(

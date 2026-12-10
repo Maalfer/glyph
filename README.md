@@ -101,18 +101,25 @@ El binario resultante estará en `target/release/`.
 
 ## Atajos
 
+Los atajos se pueden reconfigurar desde **Ajustes → Atajos** (haz clic en una combinación y pulsa la nueva).
+Estos son los valores predeterminados:
+
 | Atajo | Acción |
 | --- | --- |
-| `Ctrl+Shift+T` | Nueva pestaña |
+| `Ctrl+Shift+N` | Nueva pestaña |
 | `Ctrl+Shift+W` | Cerrar pestaña |
-| `Ctrl+Tab` | Siguiente pestaña |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Siguiente / anterior pestaña |
 | `Alt+1` … `Alt+9` | Ir a la pestaña N |
-| `Ctrl+Shift+C` | Copiar |
-| `Ctrl+Shift+V` | Pegar |
+| `Ctrl+Shift+T` | Dividir en vertical (paneles lado a lado) |
+| `Ctrl+Shift+H` | Dividir en horizontal (paneles arriba/abajo) |
+| `Ctrl+Shift+←` / `Ctrl+Shift+→` | Mover el divisor a los lados |
+| `Ctrl+Shift+↑` / `Ctrl+Shift+↓` | Mover el divisor arriba / abajo |
+| `Ctrl+Shift+D` | Abrir menú de división (o clic derecho en la pestaña) |
+| `Ctrl+Shift+X` | Cerrar panel activo |
 | `Ctrl+Shift+R` | Renombrar pestaña |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copiar / pegar |
 | `Ctrl+,` | Abrir ajustes |
 | `Ctrl+Rueda` | Zoom (tamaño de fuente) |
-| `Ctrl+Shift+D` | Dividir panel (o clic derecho en la pestaña) |
 
 ## Autor
 

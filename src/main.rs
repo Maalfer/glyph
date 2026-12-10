@@ -9,6 +9,7 @@ mod icons;
 mod macos_window;
 mod pty;
 mod session;
+mod shortcuts;
 mod terminal;
 
 use anyhow::Result;

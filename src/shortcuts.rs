@@ -1,0 +1,386 @@
+//! Configurable keyboard shortcuts.
+//!
+//! Every user-facing action that has a key binding is declared in [`Action`].
+//! Defaults live here, and the current bindings are persisted in the config
+//! file (`shortcut.<action>=ctrl+shift+t`). The settings UI lets the user
+//! record a new combination and refuses duplicates.
+
+use eframe::egui::{self, Key, Modifiers};
+
+/// Actions that can be bound to a keyboard shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum Action {
+    NewTab = 0,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    RenameTab,
+    SplitVertical,
+    SplitHorizontal,
+    SplitMenu,
+    ClosePane,
+    ResizeLeft,
+    ResizeRight,
+    ResizeUp,
+    ResizeDown,
+    OpenSettings,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+/// All configurable actions, in the order shown in settings.
+pub const ACTIONS: [Action; 17] = [
+    Action::NewTab,
+    Action::CloseTab,
+    Action::NextTab,
+    Action::PrevTab,
+    Action::RenameTab,
+    Action::SplitVertical,
+    Action::SplitHorizontal,
+    Action::SplitMenu,
+    Action::ClosePane,
+    Action::ResizeLeft,
+    Action::ResizeRight,
+    Action::ResizeUp,
+    Action::ResizeDown,
+    Action::OpenSettings,
+    Action::ZoomIn,
+    Action::ZoomOut,
+    Action::ZoomReset,
+];
+
+impl Action {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Stable identifier used in the config file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Action::NewTab => "new_tab",
+            Action::CloseTab => "close_tab",
+            Action::NextTab => "next_tab",
+            Action::PrevTab => "prev_tab",
+            Action::RenameTab => "rename_tab",
+            Action::SplitVertical => "split_vertical",
+            Action::SplitHorizontal => "split_horizontal",
+            Action::SplitMenu => "split_menu",
+            Action::ClosePane => "close_pane",
+            Action::ResizeLeft => "resize_left",
+            Action::ResizeRight => "resize_right",
+            Action::ResizeUp => "resize_up",
+            Action::ResizeDown => "resize_down",
+            Action::OpenSettings => "open_settings",
+            Action::ZoomIn => "zoom_in",
+            Action::ZoomOut => "zoom_out",
+            Action::ZoomReset => "zoom_reset",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        ACTIONS.iter().copied().find(|a| a.id() == id)
+    }
+
+    /// Human-readable description (Spanish UI).
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::NewTab => "Nueva pestaña",
+            Action::CloseTab => "Cerrar pestaña",
+            Action::NextTab => "Pestaña siguiente",
+            Action::PrevTab => "Pestaña anterior",
+            Action::RenameTab => "Renombrar pestaña",
+            Action::SplitVertical => "Dividir en vertical (lado a lado)",
+            Action::SplitHorizontal => "Dividir en horizontal (arriba/abajo)",
+            Action::SplitMenu => "Abrir menú de división",
+            Action::ClosePane => "Cerrar panel activo",
+            Action::ResizeLeft => "Mover divisor a la izquierda",
+            Action::ResizeRight => "Mover divisor a la derecha",
+            Action::ResizeUp => "Mover divisor hacia arriba",
+            Action::ResizeDown => "Mover divisor hacia abajo",
+            Action::OpenSettings => "Abrir ajustes",
+            Action::ZoomIn => "Aumentar tamaño de fuente",
+            Action::ZoomOut => "Reducir tamaño de fuente",
+            Action::ZoomReset => "Restablecer tamaño de fuente",
+        }
+    }
+
+    pub fn default_binding(self) -> Binding {
+        match self {
+            Action::NewTab => Binding::new(Key::N, true, true, false),
+            Action::CloseTab => Binding::new(Key::W, true, true, false),
+            Action::NextTab => Binding::new(Key::Tab, true, false, false),
+            Action::PrevTab => Binding::new(Key::Tab, true, true, false),
+            Action::RenameTab => Binding::new(Key::R, true, true, false),
+            Action::SplitVertical => Binding::new(Key::T, true, true, false),
+            Action::SplitHorizontal => Binding::new(Key::H, true, true, false),
+            Action::SplitMenu => Binding::new(Key::D, true, true, false),
+            Action::ClosePane => Binding::new(Key::X, true, true, false),
+            Action::ResizeLeft => Binding::new(Key::ArrowLeft, true, true, false),
+            Action::ResizeRight => Binding::new(Key::ArrowRight, true, true, false),
+            Action::ResizeUp => Binding::new(Key::ArrowUp, true, true, false),
+            Action::ResizeDown => Binding::new(Key::ArrowDown, true, true, false),
+            Action::OpenSettings => Binding::new(Key::Comma, true, false, false),
+            Action::ZoomIn => Binding::new(Key::Equals, true, false, false),
+            Action::ZoomOut => Binding::new(Key::Minus, true, false, false),
+            Action::ZoomReset => Binding::new(Key::Num0, true, false, false),
+        }
+    }
+}
+
+/// A key plus its modifier state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub key: Key,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Binding {
+    pub const fn new(key: Key, ctrl: bool, shift: bool, alt: bool) -> Self {
+        Self {
+            key,
+            ctrl,
+            shift,
+            alt,
+        }
+    }
+
+    /// True when the pressed key and modifiers match this binding.
+    pub fn matches(&self, key: Key, modifiers: Modifiers) -> bool {
+        self.key == key
+            && self.ctrl == modifiers.ctrl
+            && self.shift == modifiers.shift
+            && self.alt == modifiers.alt
+    }
+
+    /// Pretty label for the UI: `Ctrl+Shift+T`, `Ctrl+Shift+→`.
+    pub fn display(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        parts.push(key_label(self.key));
+        parts.join("+")
+    }
+
+    /// Canonical config representation: `ctrl+shift+t`.
+    pub fn to_config(self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.ctrl {
+            parts.push("ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("alt".to_string());
+        }
+        if self.shift {
+            parts.push("shift".to_string());
+        }
+        parts.push(self.key.name().to_ascii_lowercase());
+        parts.join("+")
+    }
+
+    /// Parse a config value such as `ctrl+shift+left`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+        let mut key: Option<Key> = None;
+        for raw in text.split('+') {
+            let token = raw.trim();
+            if token.is_empty() {
+                continue;
+            }
+            match token.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "shift" => shift = true,
+                "alt" | "option" | "opt" => alt = true,
+                _ => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = parse_key(token);
+                }
+            }
+        }
+        Some(Self {
+            key: key?,
+            ctrl,
+            shift,
+            alt,
+        })
+    }
+}
+
+fn parse_key(token: &str) -> Option<Key> {
+    if let Some(key) = Key::from_name(token) {
+        return Some(key);
+    }
+    // Config is lower-case ("t", "comma", "left"); egui expects "T", "Comma",
+    // "Left" for most names, while digits already parse as-is.
+    let mut chars = token.chars();
+    let first = chars.next()?;
+    let capitalized: String = first.to_uppercase().collect::<String>() + chars.as_str();
+    Key::from_name(&capitalized)
+}
+
+fn key_label(key: Key) -> &'static str {
+    match key {
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::Comma => ",",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        Key::Plus => "+",
+        Key::Space => "Espacio",
+        Key::Enter => "Intro",
+        Key::Escape => "Esc",
+        Key::Backspace => "Retroceso",
+        Key::Delete => "Supr",
+        Key::Insert => "Ins",
+        Key::Home => "Inicio",
+        Key::End => "Fin",
+        Key::PageUp => "RePág",
+        Key::PageDown => "AvPág",
+        _ => key.name(),
+    }
+}
+
+/// Current binding for every configurable action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcuts {
+    bindings: Vec<Binding>,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        let bindings = ACTIONS.iter().map(|a| a.default_binding()).collect();
+        Self { bindings }
+    }
+}
+
+impl Shortcuts {
+    pub fn binding(&self, action: Action) -> Binding {
+        self.bindings[action.index()]
+    }
+
+    /// Assign a new binding. Returns the action already using it, if any.
+    pub fn try_set(&mut self, action: Action, binding: Binding) -> Result<(), Action> {
+        if let Some(other) = ACTIONS
+            .iter()
+            .copied()
+            .find(|a| *a != action && self.binding(*a) == binding)
+        {
+            return Err(other);
+        }
+        self.bindings[action.index()] = binding;
+        Ok(())
+    }
+
+    pub fn reset(&mut self, action: Action) {
+        self.bindings[action.index()] = action.default_binding();
+    }
+
+    /// True when `key` + `modifiers` is bound to any app action.
+    pub fn is_bound(&self, key: Key, modifiers: Modifiers) -> bool {
+        self.bindings.iter().any(|b| b.matches(key, modifiers))
+    }
+
+    /// True when the action was pressed this frame.
+    pub fn pressed(&self, action: Action, input: &egui::InputState) -> bool {
+        let binding = self.binding(action);
+        binding.matches(binding.key, input.modifiers) && input.key_pressed(binding.key)
+    }
+
+    pub fn apply_config(&mut self, id: &str, value: &str) {
+        if let (Some(action), Some(binding)) = (Action::from_id(id), Binding::parse(value)) {
+            self.bindings[action.index()] = binding;
+        }
+    }
+
+    /// One `shortcut.<id>=<binding>` line per action.
+    pub fn config_lines(&self) -> String {
+        let mut out = String::new();
+        for action in ACTIONS {
+            out.push_str(&format!(
+                "shortcut.{}={}\n",
+                action.id(),
+                self.binding(action).to_config()
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_requested_resize_and_split_keys() {
+        let s = Shortcuts::default();
+        assert_eq!(
+            s.binding(Action::SplitVertical),
+            Binding::new(Key::T, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::SplitHorizontal),
+            Binding::new(Key::H, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::ResizeLeft).display(),
+            "Ctrl+Shift+←"
+        );
+        assert_eq!(
+            s.binding(Action::ResizeDown).display(),
+            "Ctrl+Shift+↓"
+        );
+    }
+
+    #[test]
+    fn config_roundtrip() {
+        let mut s = Shortcuts::default();
+        s.apply_config("split_vertical", "ctrl+alt+t");
+        s.apply_config("resize_left", "ctrl+shift+left");
+        assert_eq!(
+            s.binding(Action::SplitVertical),
+            Binding::new(Key::T, true, false, true)
+        );
+        assert_eq!(
+            s.binding(Action::ResizeLeft),
+            Binding::new(Key::ArrowLeft, true, true, false)
+        );
+        let line = s
+            .config_lines()
+            .lines()
+            .find(|l| l.starts_with("shortcut.split_vertical="))
+            .unwrap()
+            .to_string();
+        assert_eq!(line, "shortcut.split_vertical=ctrl+alt+t");
+    }
+
+    #[test]
+    fn duplicate_bindings_are_rejected() {
+        let mut s = Shortcuts::default();
+        let duplicate = s.binding(Action::SplitHorizontal);
+        assert_eq!(
+            s.try_set(Action::NewTab, duplicate),
+            Err(Action::SplitHorizontal)
+        );
+        // Reassigning the same action to its current binding is fine.
+        assert_eq!(
+            s.try_set(Action::SplitHorizontal, duplicate),
+            Ok(())
+        );
+    }
+}
