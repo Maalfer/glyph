@@ -20,6 +20,11 @@ pub enum Action {
     SplitHorizontal,
     SplitMenu,
     ClosePane,
+    CloseWindow,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
@@ -31,7 +36,7 @@ pub enum Action {
 }
 
 /// All configurable actions, in the order shown in settings.
-pub const ACTIONS: [Action; 17] = [
+pub const ACTIONS: [Action; 22] = [
     Action::NewTab,
     Action::CloseTab,
     Action::NextTab,
@@ -41,6 +46,11 @@ pub const ACTIONS: [Action; 17] = [
     Action::SplitHorizontal,
     Action::SplitMenu,
     Action::ClosePane,
+    Action::CloseWindow,
+    Action::FocusLeft,
+    Action::FocusRight,
+    Action::FocusUp,
+    Action::FocusDown,
     Action::ResizeLeft,
     Action::ResizeRight,
     Action::ResizeUp,
@@ -81,6 +91,11 @@ impl Action {
             Action::SplitHorizontal => "split_horizontal",
             Action::SplitMenu => "split_menu",
             Action::ClosePane => "close_pane",
+            Action::CloseWindow => "close_window",
+            Action::FocusLeft => "focus_left",
+            Action::FocusRight => "focus_right",
+            Action::FocusUp => "focus_up",
+            Action::FocusDown => "focus_down",
             Action::ResizeLeft => "resize_left",
             Action::ResizeRight => "resize_right",
             Action::ResizeUp => "resize_up",
@@ -108,6 +123,11 @@ impl Action {
             Action::SplitHorizontal => "Dividir en horizontal (arriba/abajo)",
             Action::SplitMenu => "Abrir menú de división",
             Action::ClosePane => "Cerrar panel activo",
+            Action::CloseWindow => "Cerrar ventana actual",
+            Action::FocusLeft => "Mover foco al panel izquierdo",
+            Action::FocusRight => "Mover foco al panel derecho",
+            Action::FocusUp => "Mover foco al panel superior",
+            Action::FocusDown => "Mover foco al panel inferior",
             Action::ResizeLeft => "Mover divisor a la izquierda",
             Action::ResizeRight => "Mover divisor a la derecha",
             Action::ResizeUp => "Mover divisor hacia arriba",
@@ -130,6 +150,11 @@ impl Action {
             Action::SplitHorizontal => Binding::new(Key::H, true, true, false),
             Action::SplitMenu => Binding::new(Key::D, true, true, false),
             Action::ClosePane => Binding::new(Key::X, true, true, false),
+            Action::CloseWindow => Binding::new(Key::Q, true, true, false),
+            Action::FocusLeft => Binding::new(Key::ArrowLeft, false, true, false),
+            Action::FocusRight => Binding::new(Key::ArrowRight, false, true, false),
+            Action::FocusUp => Binding::new(Key::ArrowUp, false, true, false),
+            Action::FocusDown => Binding::new(Key::ArrowDown, false, true, false),
             Action::ResizeLeft => Binding::new(Key::ArrowLeft, true, true, false),
             Action::ResizeRight => Binding::new(Key::ArrowRight, true, true, false),
             Action::ResizeUp => Binding::new(Key::ArrowUp, true, true, false),
@@ -375,6 +400,42 @@ mod tests {
             s.binding(Action::ResizeDown).display(),
             "Ctrl+Shift+↓"
         );
+    }
+
+    #[test]
+    fn defaults_match_requested_close_window_and_focus_keys() {
+        let s = Shortcuts::default();
+        assert_eq!(
+            s.binding(Action::CloseWindow),
+            Binding::new(Key::Q, true, true, false)
+        );
+        assert_eq!(s.binding(Action::CloseWindow).display(), "Ctrl+Shift+Q");
+        assert_eq!(
+            s.binding(Action::FocusLeft),
+            Binding::new(Key::ArrowLeft, false, true, false)
+        );
+        assert_eq!(s.binding(Action::FocusLeft).display(), "Shift+←");
+        assert_eq!(s.binding(Action::FocusRight).display(), "Shift+→");
+        assert_eq!(s.binding(Action::FocusUp).display(), "Shift+↑");
+        assert_eq!(s.binding(Action::FocusDown).display(), "Shift+↓");
+    }
+
+    #[test]
+    fn new_actions_roundtrip_through_config() {
+        let mut s = Shortcuts::default();
+        s.apply_config("close_window", "ctrl+shift+w");
+        assert_eq!(
+            s.binding(Action::CloseWindow),
+            Binding::new(Key::W, true, true, false)
+        );
+        s.apply_config("focus_left", "alt+left");
+        assert_eq!(
+            s.binding(Action::FocusLeft),
+            Binding::new(Key::ArrowLeft, false, false, true)
+        );
+        assert!(s
+            .config_lines()
+            .contains("shortcut.focus_left=alt+left\n"));
     }
 
     #[test]

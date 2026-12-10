@@ -1030,6 +1030,9 @@ pub struct GlyphApp {
     /// Rects of the active tab's panes from the last rendered frame; used to
     /// route file drops to the pane under the cursor (tmux-like splits).
     pane_rects: Vec<(usize, egui::Rect)>,
+    /// Tab index the cached `pane_rects` belong to, so focus navigation never
+    /// uses geometry from a tab that was just switched away from.
+    pane_rects_tab: Option<usize>,
     shortcuts: Shortcuts,
     /// Action whose shortcut is being recorded in the settings UI.
     rebinding_shortcut: Option<Action>,
@@ -1102,6 +1105,7 @@ impl GlyphApp {
             prompt_style: cfg.prompt_style.clone(),
             pty_activity: false,
             pane_rects: Vec::new(),
+            pane_rects_tab: None,
             shortcuts: cfg.shortcuts.clone(),
             rebinding_shortcut: None,
             shortcut_error: None,
@@ -1240,6 +1244,79 @@ impl GlyphApp {
         let id = self.tabs[self.active].active_pane_id;
         self.tabs[self.active].remove_pane(id);
         self.set_status("Panel cerrado".to_string());
+    }
+
+    /// Move keyboard focus to the nearest pane in the given direction
+    /// (Shift+arrows by default). Uses the pane rectangles from the last
+    /// rendered frame so nested split layouts behave spatially, like tmux.
+    fn focus_pane(&mut self, action: Action, ctx: &egui::Context) {
+        if self.pane_rects_tab != Some(self.active) {
+            return;
+        }
+        let current_id = self.tabs[self.active].active_pane_id;
+        if self.tabs[self.active].panes.len() <= 1 {
+            return;
+        }
+        let rects: Vec<(usize, egui::Rect)> = self
+            .pane_rects
+            .iter()
+            .copied()
+            .filter(|(id, _)| {
+                self.tabs[self.active]
+                    .panes
+                    .iter()
+                    .any(|p| p.id == *id)
+            })
+            .collect();
+        let Some((_, current_rect)) = rects.iter().find(|(id, _)| *id == current_id) else {
+            return;
+        };
+        let current_rect = *current_rect;
+        let horizontal = matches!(action, Action::FocusLeft | Action::FocusRight);
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (id, rect) in rects {
+            if id == current_id {
+                continue;
+            }
+            // Only panes sharing the perpendicular axis count as neighbors, so
+            // focus never jumps diagonally across the layout.
+            let overlaps = if horizontal {
+                current_rect.top() < rect.bottom() && rect.top() < current_rect.bottom()
+            } else {
+                current_rect.left() < rect.right() && rect.left() < current_rect.right()
+            };
+            if !overlaps {
+                continue;
+            }
+            let a = current_rect.center();
+            let b = rect.center();
+            let (primary, secondary) = match action {
+                Action::FocusLeft => (a.x - b.x, (a.y - b.y).abs()),
+                Action::FocusRight => (b.x - a.x, (a.y - b.y).abs()),
+                Action::FocusUp => (a.y - b.y, (a.x - b.x).abs()),
+                _ => (b.y - a.y, (a.x - b.x).abs()),
+            };
+            if primary <= 0.5 {
+                continue;
+            }
+            // Nearest pane in the direction; ties break on the smallest
+            // perpendicular offset so aligned panes win over diagonal ones.
+            let better = match best {
+                None => true,
+                Some((_, best_primary, best_secondary)) => {
+                    primary < best_primary - 0.5
+                        || ((primary - best_primary).abs() <= 0.5
+                            && secondary < best_secondary)
+                }
+            };
+            if better {
+                best = Some((id, primary, secondary));
+            }
+        }
+        if let Some((id, _, _)) = best {
+            self.tabs[self.active].active_pane_id = id;
+            ctx.request_repaint();
+        }
     }
 
     /// Keyboard resizing of the active split (Ctrl+Shift+arrows by default).
@@ -1625,6 +1702,19 @@ impl GlyphApp {
         }
         if shortcuts.pressed(Action::ClosePane, &input) {
             self.close_active_pane();
+        }
+        if shortcuts.pressed(Action::CloseWindow, &input) {
+            self.close_active_pane();
+        }
+        for action in [
+            Action::FocusLeft,
+            Action::FocusRight,
+            Action::FocusUp,
+            Action::FocusDown,
+        ] {
+            if shortcuts.pressed(action, &input) {
+                self.focus_pane(action, ctx);
+            }
         }
         if shortcuts.pressed(Action::RenameTab, &input) {
             self.rename_open = true;
@@ -2498,6 +2588,7 @@ impl GlyphApp {
                 // Keep the fresh rects for the file-drop handler of the next
                 // frame (drops must reach the pane under the cursor).
                 self.pane_rects = pane_rects.clone();
+                self.pane_rects_tab = Some(self.active);
 
                 // 2) Render de cada panel
                 let mut focus_req: Option<usize> = None;
@@ -3724,7 +3815,7 @@ impl GlyphApp {
                             );
                         }
                         ui.add_space(8.0);
-                        let groups: [(&str, &[Action]); 4] = [
+                        let groups: [(&str, &[Action]); 5] = [
                             (
                                 "Pestañas",
                                 &[
@@ -3742,6 +3833,16 @@ impl GlyphApp {
                                     Action::SplitHorizontal,
                                     Action::SplitMenu,
                                     Action::ClosePane,
+                                    Action::CloseWindow,
+                                ],
+                            ),
+                            (
+                                "Moverse entre paneles",
+                                &[
+                                    Action::FocusLeft,
+                                    Action::FocusRight,
+                                    Action::FocusUp,
+                                    Action::FocusDown,
                                 ],
                             ),
                             (
@@ -3847,7 +3948,7 @@ impl GlyphApp {
                             ui.group(|ui| {
                                 ui.label(RichText::new("Atajos de teclado").color(text).strong());
                                 ui.add_space(6.0);
-                                let items: [(String, &str); 15] = [
+                                let items: [(String, &str); 17] = [
                                     (self.shortcuts.binding(Action::NewTab).display(), "Nueva pestaña"),
                                     (self.shortcuts.binding(Action::CloseTab).display(), "Cerrar pestaña"),
                                     (
@@ -3867,6 +3968,20 @@ impl GlyphApp {
                                     (
                                         self.shortcuts.binding(Action::SplitHorizontal).display(),
                                         "Dividir en horizontal",
+                                    ),
+                                    (
+                                        self.shortcuts.binding(Action::CloseWindow).display(),
+                                        "Cerrar ventana actual",
+                                    ),
+                                    (
+                                        format!(
+                                            "{} / {} / {} / {}",
+                                            self.shortcuts.binding(Action::FocusLeft).display(),
+                                            self.shortcuts.binding(Action::FocusRight).display(),
+                                            self.shortcuts.binding(Action::FocusUp).display(),
+                                            self.shortcuts.binding(Action::FocusDown).display()
+                                        ),
+                                        "Moverse entre paneles",
                                     ),
                                     (
                                         format!(

@@ -112,6 +112,8 @@ Estos son los valores predeterminados:
 | `Alt+1` … `Alt+9` | Ir a la pestaña N |
 | `Ctrl+Shift+T` | Dividir en vertical (paneles lado a lado) |
 | `Ctrl+Shift+H` | Dividir en horizontal (paneles arriba/abajo) |
+| `Shift+←` / `Shift+→` / `Shift+↑` / `Shift+↓` | Moverse entre paneles |
+| `Ctrl+Shift+Q` | Cerrar ventana actual (panel activo) |
 | `Ctrl+Shift+←` / `Ctrl+Shift+→` | Mover el divisor a los lados |
 | `Ctrl+Shift+↑` / `Ctrl+Shift+↓` | Mover el divisor arriba / abajo |
 | `Ctrl+Shift+D` | Abrir menú de división (o clic derecho en la pestaña) |
