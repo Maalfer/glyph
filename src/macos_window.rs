@@ -65,16 +65,16 @@ pub fn set_dock_icon() {
 /// Handle files and folders opened from Finder, Spotlight, `open`, or a
 /// LaunchServices default-app association.
 ///
-/// Winit does not currently expose `application:openURLs:`. The runtime already
-/// has a `WinitApplicationDelegate`, so we add the optional AppKit method to it
+/// Winit does not currently expose `application:openURLs:`. We add the optional
+/// AppKit method to `NSObject`, where Winit's application delegate inherits it,
 /// without replacing Winit's own delegate. Open requests are routed to a fresh
 /// Glyph Terminal process; this also works when an app instance is already
-/// running.
+/// running, and it also preserves launch-time `open` events.
 pub fn register_open_urls_handler() {
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{ffi, sel};
 
-    const CLASS_NAME: &str = "WinitApplicationDelegate";
+    const CLASS_NAME: &str = "NSObject";
     let selector: Sel = sel!(application:openURLs:);
     let Some(class) = AnyClass::get(CLASS_NAME) else {
         eprintln!("No se pudo registrar apertura desde macOS: clase {CLASS_NAME} no encontrada");
