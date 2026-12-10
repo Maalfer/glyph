@@ -439,3 +439,106 @@ jobs:
           files: release-artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-homebrew:
+    name: Update Homebrew cask and formula
+    needs: [prepare, publish-release]
+    if: ${{ needs.publish-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      # The release may have been triggered by a tag, so check out the branch
+      # that carries the tap (Casks/, Formula/) instead of the detached tag.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Check if the cask is already up to date
+        id: check
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if grep -q "^  version \"${VERSION}\"$" Casks/glyph-terminal.rb; then
+            echo "up_to_date=true" >> "$GITHUB_OUTPUT"
+            echo "Cask already at ${VERSION}, nothing to do"
+          else
+            echo "up_to_date=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download macOS release assets
+        if: ${{ steps.check.outputs.up_to_date == 'false' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p brew-assets
+          gh release download "$TAG" --dir brew-assets \
+            --pattern "*-macos-universal.dmg" \
+            --pattern "*-macos-arm64.tar.gz" \
+            --pattern "*-macos-x86_64.tar.gz"
+          ls -l brew-assets
+
+      - name: Bump version and checksums
+        if: ${{ steps.check.outputs.up_to_date == 'false' }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, sys
+
+          version = os.environ["VERSION"]
+          assets = pathlib.Path("brew-assets")
+
+          def digest(pattern):
+              files = list(assets.glob(pattern))
+              if len(files) != 1:
+                  sys.exit(f"expected exactly one {pattern} asset, found {[f.name for f in files]}")
+              return hashlib.sha256(files[0].read_bytes()).hexdigest()
+
+          dmg = digest("*-macos-universal.dmg")
+          arm = digest("*-macos-arm64.tar.gz")
+          x86 = digest("*-macos-x86_64.tar.gz")
+
+          cask = pathlib.Path("Casks/glyph-terminal.rb")
+          text = cask.read_text()
+          text = re.sub(r'(^\s*version ")[^"]+(")', rf'\g<1>{version}\g<2>', text, count=1, flags=re.M)
+          text = re.sub(r'(^\s*sha256 ")[^"]+(")', rf'\g<1>{dmg}\g<2>', text, count=1, flags=re.M)
+          cask.write_text(text)
+
+          formula = pathlib.Path("Formula/glyph-terminal.rb")
+          text = formula.read_text()
+          text = re.sub(r'(^\s*version ")[^"]+(")', rf'\g<1>{version}\g<2>', text, count=1, flags=re.M)
+          text = re.sub(r'(on_arm do.*?sha256 ")[^"]+(")', rf'\g<1>{arm}\g<2>', text, count=1, flags=re.S)
+          text = re.sub(r'(on_intel do.*?sha256 ")[^"]+(")', rf'\g<1>{x86}\g<2>', text, count=1, flags=re.S)
+          formula.write_text(text)
+
+          print(f"version:        {version}")
+          print(f"cask sha256:    {dmg}")
+          print(f"formula arm64:  {arm}")
+          print(f"formula x86_64: {x86}")
+          PY
+
+      - name: Commit and push cask/formula bump
+        if: ${{ steps.check.outputs.up_to_date == 'false' }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- Casks Formula; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/glyph-terminal.rb Formula/glyph-terminal.rb
+          git commit -m "brew: update formula and cask for v${VERSION}"
+          git push origin HEAD:main
