@@ -197,10 +197,10 @@ fn main() -> Result<()> {
         .with_app_id("glyph-terminal")
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([500.0, 300.0])
-        // On macOS: use borderless window for custom rounded corners
-        // On Linux: use system decorations (includes rounded corners from compositor)
-        // On Windows: use system decorations
-        .with_decorations(cfg!(target_os = "macos"))
+        // Borderless on every platform: the UI draws its own window controls,
+        // so native macOS traffic lights (and any OS title bar) must not show.
+        // Borderless is also what enables the custom rounded corners on macOS.
+        .with_decorations(false)
         // Transparent surface on macOS so the rounded window corners (applied
         // natively in macos_window.rs) reveal the desktop instead of a black
         // square corner.
