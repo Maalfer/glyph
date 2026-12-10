@@ -1,0 +1,441 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. 0.1.20261210085654). Leave empty to use tag or Cargo.toml"
+        required: false
+        type: string
+      targets:
+        description: "Platforms to build"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  APP_NAME: glyph-terminal
+  BIN_NAME: glyph-terminal
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION=$(grep '^version' Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION (tag: v$VERSION)"
+
+  build-linux:
+    name: Build Linux (.deb)
+    needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'linux' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libwayland-dev libxkbcommon-dev \
+            dpkg-dev fakeroot
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Package .deb
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARCH="amd64"
+          PKGDIR="pkg/${APP_NAME}_${VERSION}_${ARCH}"
+          mkdir -p \
+            "$PKGDIR/DEBIAN" \
+            "$PKGDIR/usr/bin" \
+            "$PKGDIR/usr/share/applications" \
+            "$PKGDIR/usr/share/doc/${APP_NAME}" \
+            "$PKGDIR/usr/share/icons/hicolor/512x512/apps" \
+            "$PKGDIR/usr/share/pixmaps"
+
+          install -m 0755 "target/release/${BIN_NAME}" "$PKGDIR/usr/bin/${BIN_NAME}"
+          install -m 0644 README.md "$PKGDIR/usr/share/doc/${APP_NAME}/README.md"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/pixmaps/${APP_NAME}.png"
+
+          cat > "$PKGDIR/DEBIAN/control" <<EOF
+          Package: ${APP_NAME}
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: ${ARCH}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+          Homepage: https://github.com/Maalfer/glyph
+          Description: Glyph Terminal - modern terminal emulator written in Rust
+           A modern Warp-style terminal emulator built with Rust and eframe.
+           Includes PTY-backed terminal emulation, themes, and settings UI.
+          EOF
+
+          cat > "$PKGDIR/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Name=Glyph Terminal
+          Comment=Modern terminal emulator
+          Exec=${BIN_NAME}
+          Icon=${APP_NAME}
+          Terminal=false
+          Type=Application
+          Categories=System;TerminalEmulator;Utility;
+          StartupWMClass=${BIN_NAME}
+          EOF
+
+          cat > "$PKGDIR/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+          fi
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+          fi
+          exit 0
+          EOF
+          chmod 0755 "$PKGDIR/DEBIAN/postinst"
+
+          mkdir -p dist
+          fakeroot dpkg-deb --build "$PKGDIR" "dist/${APP_NAME}_${VERSION}_${ARCH}.deb"
+          cp "target/release/${BIN_NAME}" "dist/${APP_NAME}-linux-x86_64"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+  build-macos:
+    name: Build macOS (.dmg + tar.gz)
+    needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'macos' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release (arm64)
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build release (x86_64)
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Package .dmg and .tar.gz
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          BIN_ARM="target/aarch64-apple-darwin/release/${BIN_NAME}"
+          BIN_X86="target/x86_64-apple-darwin/release/${BIN_NAME}"
+          BIN_UNIVERSAL="target/${BIN_NAME}-universal"
+
+          lipo -create -output "${BIN_UNIVERSAL}" "${BIN_ARM}" "${BIN_X86}"
+          lipo -info "${BIN_UNIVERSAL}"
+
+          APP_BUNDLE="dist/Glyph Terminal.app"
+          mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+          cp "${BIN_UNIVERSAL}" "$APP_BUNDLE/Contents/MacOS/${BIN_NAME}"
+
+          cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Glyph Terminal</string>
+            <key>CFBundleDisplayName</key><string>Glyph Terminal</string>
+            <key>CFBundleIdentifier</key><string>com.maalfer.glyph-terminal</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleExecutable</key><string>${BIN_NAME}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>CFBundleDocumentTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleTypeName</key><string>Shell script</string>
+                <key>CFBundleTypeRole</key><string>Shell</string>
+                <key>LSHandlerRank</key><string>Alternate</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>com.apple.terminal.shell-script</string>
+                  <string>public.shell-script</string>
+                  <string>public.bash-script</string>
+                  <string>public.zsh-script</string>
+                  <string>public.ksh-script</string>
+                  <string>public.csh-script</string>
+                  <string>public.tcsh-script</string>
+                  <string>public.script</string>
+                  <string>public.unix-executable</string>
+                </array>
+                <key>CFBundleTypeExtensions</key>
+                <array>
+                  <string>command</string>
+                  <string>tool</string>
+                  <string>sh</string>
+                  <string>bash</string>
+                  <string>zsh</string>
+                  <string>ksh</string>
+                  <string>csh</string>
+                  <string>tcsh</string>
+                  <string>fish</string>
+                </array>
+              </dict>
+              <dict>
+                <key>CFBundleTypeName</key><string>Folder</string>
+                <key>CFBundleTypeRole</key><string>Shell</string>
+                <key>LSItemContentTypes</key>
+                <array><string>public.directory</string></array>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+
+          # Ad-hoc sign the bundle: Homebrew quarantines cask downloads and
+          # Gatekeeper SIGKILLs an unsigned bundle on first launch.
+          codesign --force --deep --sign - "$APP_BUNDLE"
+
+          mkdir -p dmgroot
+          cp -R "$APP_BUNDLE" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "Glyph Terminal" -srcfolder dmgroot -ov -format UDZO "dist/${APP_NAME}-${VERSION}-macos-universal.dmg"
+
+          # Per-arch tarballs consumed by the Homebrew formula
+          tar -czf "dist/${APP_NAME}-${VERSION}-macos-arm64.tar.gz" -C "$(dirname "${BIN_ARM}")" "${BIN_NAME}"
+          tar -czf "dist/${APP_NAME}-${VERSION}-macos-x86_64.tar.gz" -C "$(dirname "${BIN_X86}")" "${BIN_NAME}"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-artifacts
+          path: dist/*
+
+  build-windows:
+    name: Build Windows (.exe + setup)
+    needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        shell: bash
+        run: cargo build --release
+
+      - name: Package portable exe & zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = "target\release\$env:BIN_NAME.exe"
+          $versioned = "dist\$env:APP_NAME-$env:VERSION-windows-x86_64.exe"
+          $latest = "dist\$env:APP_NAME-windows-x86_64.exe"
+          Copy-Item $exe $versioned
+          Copy-Item $exe $latest
+          Compress-Archive -Path $versioned -DestinationPath "dist\$env:APP_NAME-$env:VERSION-windows-x86_64.zip" -Force
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "Inno Setup not found, installing via Chocolatey..."
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:VERSION" "installer\glyph.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "dist\$env:APP_NAME-$env:VERSION-windows-x86_64-setup.exe" "dist\$env:APP_NAME-windows-x86_64-setup.exe"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  publish-apt-repo:
+    name: Publish APT repo (GitHub Pages)
+    needs: [prepare, build-linux]
+    if: ${{ needs.build-linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-artifacts
+          path: linux-artifacts
+
+      - name: Ensure dpkg-dev is available
+        run: |
+          if ! command -v dpkg-scanpackages >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dpkg-dev
+          fi
+
+      - name: Build and sign APT repository
+        shell: bash
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p apt-repo/pool/main apt-repo/dists/stable/main/binary-amd64
+          cp linux-artifacts/*.deb apt-repo/pool/main/
+
+          cd apt-repo
+          dpkg-scanpackages --multiversion pool /dev/null > dists/stable/main/binary-amd64/Packages
+          gzip -k -f dists/stable/main/binary-amd64/Packages
+
+          cat > dists/stable/Release <<EOF
+          Origin: Glyph Terminal
+          Label: Glyph Terminal
+          Suite: stable
+          Codename: stable
+          Architectures: amd64
+          Components: main
+          Description: Glyph Terminal APT repository
+          Date: $(date -Ru)
+          EOF
+
+          {
+            echo "MD5Sum:"
+            for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-amd64/Packages.gz; do
+              sz=$(stat -c%s "$f")
+              md=$(md5sum "$f" | awk '{print $1}')
+              echo " $md $sz ${f#dists/stable/}"
+            done
+            echo "SHA256:"
+            for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-amd64/Packages.gz; do
+              sz=$(stat -c%s "$f")
+              sha=$(sha256sum "$f" | awk '{print $1}')
+              echo " $sha $sz ${f#dists/stable/}"
+            done
+          } >> dists/stable/Release
+
+          if [ -n "${APT_GPG_PRIVATE_KEY:-}" ]; then
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+            gpg --batch --yes --pinentry-mode loopback --clearsign -o dists/stable/InRelease dists/stable/Release
+            gpg --batch --yes --pinentry-mode loopback -abs -o dists/stable/Release.gpg dists/stable/Release
+            gpg --armor --export > glyph-archive-keyring.asc
+          fi
+
+          cd ..
+          touch apt-repo/.nojekyll
+          cat > apt-repo/index.html <<'HTML'
+          <html><body>
+          <h1>Glyph Terminal APT Repository</h1>
+          <p>See <a href="https://github.com/Maalfer/glyph">github.com/Maalfer/glyph</a> for install instructions.</p>
+          </body></html>
+          HTML
+
+      - name: Publish APT repo to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apt-repo
+          publish_branch: gh-pages
+          force_orphan: true
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-linux, build-macos, build-windows]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build-linux.result == 'success' || needs.build-macos.result == 'success' || needs.build-windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: find release-artifacts -maxdepth 2 -type f | sort
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Glyph Terminal ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: release-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

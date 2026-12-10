@@ -1967,7 +1967,6 @@ impl GlyphApp {
         let term_bg = to_color32(self.theme.bg);
         let border = blend_color(to_color32(self.theme.fg), panel, 0.8);
         let text = to_color32(self.theme.fg);
-        let muted = blend_color(to_color32(self.theme.fg), panel, 0.42);
         let accent = to_color32(self.theme.accent);
         let bar_resp = egui::TopBottomPanel::top("tab_bar")
             .exact_height(54.0)
@@ -2008,15 +2007,16 @@ impl GlyphApp {
                                 };
 
                                 let font_id = FontId::monospace(14.5);
-                                let text_color = if active { text } else { muted };
-                                let galley =
-                                    ui.painter()
-                                        .layout_no_wrap(short, font_id.clone(), text_color);
+                                let measure_galley = ui.painter().layout_no_wrap(
+                                    short.clone(),
+                                    font_id.clone(),
+                                    text,
+                                );
 
                                 let icon_slot = 24.0;
                                 let icon_area = icon_slot + 12.0; // only close button
                                 let pad_x = 18.0;
-                                let width = pad_x + galley.size().x + icon_area + pad_x;
+                                let width = pad_x + measure_galley.size().x + icon_area + pad_x;
                                 let height = bar_h;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
@@ -2024,46 +2024,52 @@ impl GlyphApp {
                                 );
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
+                                let vis = compute_tab_visuals(
+                                    active,
+                                    hovered,
+                                    tab.color,
+                                    panel,
+                                    term_bg,
+                                    text,
+                                    accent,
+                                );
 
-                                // colorless by default; tint only when a color was chosen
-                                let bg = match tab.color {
-                                    Some(c) if active => blend_color(c, term_bg, 0.62),
-                                    Some(c) if hovered => blend_color(c, panel, 0.80),
-                                    Some(c) => blend_color(c, panel, 0.88),
-                                    None if active => term_bg,
-                                    None if hovered => hover_overlay(panel, 10),
-                                    None => Color32::TRANSPARENT,
-                                };
-                                ui.painter().rect_filled(rect, 0.0, bg);
+                                ui.painter().rect_filled(rect, 0.0, vis.bg);
 
-                                // hairline separator between uncolored inactive tabs
-                                if tab.color.is_none() && !active {
+                                // Subtle vertical separator on inactive tabs; active tab paints its own frame.
+                                if !active {
                                     ui.painter().line_segment(
                                         [rect.right_top(), rect.right_bottom()],
-                                        Stroke::new(1.0, blend_color(border, panel, 0.55)),
+                                        Stroke::new(1.0_f32, blend_color(border, panel, 0.55)),
                                     );
                                 }
 
-                                // full-color accent line on top of active colored tab
-                                if let Some(c) = tab.color {
-                                    if active {
-                                        let accent_rect = egui::Rect::from_min_max(
-                                            rect.left_top(),
-                                            egui::pos2(rect.right(), rect.top() + 2.5),
-                                        );
-                                        ui.painter().rect_filled(accent_rect, 0.0, c);
-                                    }
+                                if let Some(top_color) = vis.top_accent {
+                                    let accent_rect = egui::Rect::from_min_max(
+                                        rect.left_top(),
+                                        egui::pos2(rect.right(), rect.top() + 3.0),
+                                    );
+                                    ui.painter().rect_filled(accent_rect, 0.0, top_color);
+                                }
+                                if let Some(edge_color) = vis.side_border {
+                                    let stroke = Stroke::new(1.0_f32, edge_color);
+                                    ui.painter()
+                                        .line_segment([rect.left_top(), rect.left_bottom()], stroke);
+                                    ui.painter()
+                                        .line_segment([rect.right_top(), rect.right_bottom()], stroke);
                                 }
 
                                 // title
-                                let text_pos = egui::pos2(
-                                    rect.left() + pad_x,
-                                    rect.center().y - galley.size().y * 0.5,
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + pad_x, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    short,
+                                    font_id,
+                                    vis.text,
                                 );
-                                ui.painter().galley(text_pos, galley, text_color);
 
                                 // action icon inside the tab (right side): only close
-                                let icons_color = if active { text } else { muted };
+                                let icons_color = vis.text;
                                 let icons_origin = rect.right() - icon_slot - 10.0;
                                 let mut icon_clicked = false;
                                 let slot_rect = egui::Rect::from_min_size(
@@ -5134,7 +5140,7 @@ fn ensure_contrast(fg: Color32, bg: Color32, min_ratio: f32) -> Color32 {
     if contrast_ratio(fg, bg) >= min_ratio {
         return fg;
     }
-    let target = if relative_luminance(bg) < 0.5 {
+    let target = if contrast_ratio(Color32::WHITE, bg) >= contrast_ratio(Color32::BLACK, bg) {
         Color32::WHITE
     } else {
         Color32::BLACK
@@ -5147,6 +5153,82 @@ fn ensure_contrast(fg: Color32, bg: Color32, min_ratio: f32) -> Color32 {
         }
     }
     color
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TabVisuals {
+    /// Fill color painted over the tab rectangle (may be `TRANSPARENT` when inactive and uncolored).
+    bg: Color32,
+    /// Actual opaque background behind the tab (equals `panel` when `bg` is `TRANSPARENT`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    effective_bg: Color32,
+    /// Text and close-icon color with readable contrast against `effective_bg`.
+    text: Color32,
+    /// Top highlight bar shown on the active tab (both uncolored and colored).
+    top_accent: Option<Color32>,
+    /// Subtle left/right border framing the active tab.
+    side_border: Option<Color32>,
+}
+
+/// Compute high-contrast, theme-aware visuals for a single tab so the active tab
+/// stands out clearly from inactive tabs across both dark and light themes.
+fn compute_tab_visuals(
+    active: bool,
+    hovered: bool,
+    custom_color: Option<Color32>,
+    panel: Color32,
+    term_bg: Color32,
+    fg: Color32,
+    accent: Color32,
+) -> TabVisuals {
+    let light = is_light_theme(panel);
+    if active {
+        let base_accent = custom_color.unwrap_or(accent);
+        let bg = match custom_color {
+            Some(c) => {
+                let anchor = if light { Color32::WHITE } else { term_bg };
+                blend_color(c, anchor, 0.45)
+            }
+            None if light => blend_color(blend_color(term_bg, Color32::WHITE, 0.65), accent, 0.06),
+            None => blend_color(blend_color(panel, fg, 0.14), accent, 0.09),
+        };
+        let text = ensure_contrast(fg, bg, 5.5);
+        let top_accent = Some(ensure_contrast(base_accent, bg, 2.4));
+        let side_border = Some(blend_color(base_accent, bg, 0.45));
+        TabVisuals {
+            bg,
+            effective_bg: bg,
+            text,
+            top_accent,
+            side_border,
+        }
+    } else {
+        let (bg, effective_bg) = match custom_color {
+            Some(c) => {
+                let tinted = blend_color(c, panel, if hovered { 0.80 } else { 0.91 });
+                (tinted, tinted)
+            }
+            None if hovered => {
+                let overlay = hover_overlay(panel, 16);
+                let target = if light { Color32::BLACK } else { Color32::WHITE };
+                let eff = blend_color(panel, target, 16.0 / 255.0);
+                (overlay, eff)
+            }
+            None => (Color32::TRANSPARENT, panel),
+        };
+        let text = if hovered {
+            ensure_contrast(blend_color(fg, effective_bg, 0.25), effective_bg, 4.5)
+        } else {
+            ensure_contrast(blend_color(fg, effective_bg, 0.64), effective_bg, 3.0)
+        };
+        TabVisuals {
+            bg,
+            effective_bg,
+            text,
+            top_accent: None,
+            side_border: None,
+        }
+    }
 }
 
 /// Translucent hover fill that works on both dark and light bars.
@@ -5512,5 +5594,76 @@ mod tests {
         assert!(loaded.glyph_prompt);
         assert_eq!(loaded.prompt_style, "glyph");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn active_tab_visuals_meet_contrast_and_separation_across_themes() {
+        for theme in crate::terminal::Theme::presets() {
+            let panel = to_color32(theme.panel);
+            let term_bg = to_color32(theme.bg);
+            let fg = to_color32(theme.fg);
+            let accent = to_color32(theme.accent);
+
+            let active = compute_tab_visuals(true, false, None, panel, term_bg, fg, accent);
+            let inactive = compute_tab_visuals(false, false, None, panel, term_bg, fg, accent);
+
+            assert!(
+                active.top_accent.is_some(),
+                "{}: active uncolored tab should display top accent bar",
+                theme.name
+            );
+            assert!(
+                active.side_border.is_some(),
+                "{}: active uncolored tab should display side borders",
+                theme.name
+            );
+            assert!(inactive.top_accent.is_none());
+            assert!(inactive.side_border.is_none());
+
+            let active_cr = contrast_ratio(active.text, active.effective_bg);
+            let inactive_cr = contrast_ratio(inactive.text, inactive.effective_bg);
+            assert!(
+                active_cr >= 4.5,
+                "{}: active tab text contrast too low ({active_cr:.2})",
+                theme.name
+            );
+            assert!(
+                inactive_cr >= 3.0,
+                "{}: inactive tab text contrast too low ({inactive_cr:.2})",
+                theme.name
+            );
+            assert!(
+                active_cr > inactive_cr,
+                "{}: active tab text ({active_cr:.2}) should contrast more than inactive ({inactive_cr:.2})",
+                theme.name
+            );
+            assert_ne!(
+                active.effective_bg, inactive.effective_bg,
+                "{}: active and inactive backgrounds must differ",
+                theme.name
+            );
+
+            for color in TAB_COLORS {
+                let colored_active =
+                    compute_tab_visuals(true, false, Some(color), panel, term_bg, fg, accent);
+                let colored_inactive =
+                    compute_tab_visuals(false, false, Some(color), panel, term_bg, fg, accent);
+                let colored_active_cr =
+                    contrast_ratio(colored_active.text, colored_active.effective_bg);
+                let colored_inactive_cr =
+                    contrast_ratio(colored_inactive.text, colored_inactive.effective_bg);
+                assert!(
+                    colored_active_cr >= 4.5,
+                    "{} ({color:?}): active colored tab contrast too low ({colored_active_cr:.2})",
+                    theme.name
+                );
+                assert!(
+                    colored_inactive_cr >= 3.0,
+                    "{} ({color:?}): inactive colored tab contrast too low ({colored_inactive_cr:.2})",
+                    theme.name
+                );
+                assert!(colored_active.top_accent.is_some());
+            }
+        }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "glyph-terminal"
-version = "0.1.20261210085654"
+version = "0.1.20261210091400"
 edition = "2021"
 description = "A modern Warp-style terminal emulator for Linux, macOS and Windows"
 license = "MIT"

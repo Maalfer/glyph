@@ -4,11 +4,11 @@ Este repositorio incluye automatizaciones de GitHub Actions para generar paquete
 
 ## Artefactos generados (GitHub Actions)
 
-El workflow `.github/workflows/ci.yml` compila y verifica la build multiplataforma en cada push a `main`/PR. En cada tag (`v*`) (o manualmente vía `workflow_dispatch`), los workflows de release generan:
+El workflow `.github/workflows/ci.yml` compila y verifica la build multiplataforma en cada push a `main`/PR. En cada tag (`v*`) (o manualmente vía `workflow_dispatch`, donde también se puede elegir plataforma), el workflow `.github/workflows/release.yml` genera:
 
-- Linux (`.github/workflows/release-apt.yml`): `glyph-terminal_<version>_amd64.deb`, binario Linux y repo APT (gh-pages)
-- Windows (`.github/workflows/release-exe.yml`): `glyph-terminal-<version>-windows-x86_64.exe` (+ `.zip`)
-- macOS (`.github/workflows/release-dmg.yml`): `glyph-terminal-<version>-macos.dmg` (+ `.tar.gz`)
+- Linux: `glyph-terminal_<version>_amd64.deb`, binario Linux y repo APT (`gh-pages`)
+- Windows: `glyph-terminal-<version>-windows-x86_64.exe` (+ `.zip`) e instalador `-setup.exe`
+- macOS: `glyph-terminal-<version>-macos-universal.dmg` (+ `.tar.gz` arm64 y x86_64)
 
 ## APT (repositorio)
 
@@ -41,7 +41,7 @@ sudo apt install -y glyph-terminal
 
 ### 3) Firma GPG del repo (mantenedor)
 
-El workflow `release-apt.yml` firma el repo automáticamente si el secret `APT_GPG_PRIVATE_KEY`
+El workflow `.github/workflows/release.yml` (`publish-apt-repo`) firma el repo automáticamente si el secret `APT_GPG_PRIVATE_KEY`
 está configurado (clave privada GPG blindada; se firma con `--pinentry-mode loopback`).
 Al firmar, también exporta la clave pública a la raíz de gh-pages. Si el secret no está
 configurado, el repo se publica sin firmar y los clientes tendrían que usar `trusted=yes`
