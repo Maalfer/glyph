@@ -204,7 +204,10 @@ fn main() -> Result<()> {
         // Transparent surface on macOS so the rounded window corners (applied
         // natively in macos_window.rs) reveal the desktop instead of a black
         // square corner.
-        .with_transparent(cfg!(target_os = "macos"));
+        .with_transparent(cfg!(target_os = "macos"))
+        // Accept OS file drops (e.g. dragging a file into the terminal inserts
+        // its path). Required on Windows and harmless on other platforms.
+        .with_drag_and_drop(true);
 
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
