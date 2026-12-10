@@ -151,9 +151,16 @@ impl PtyHandle {
             shell.rsplit('/').next().unwrap_or(&shell).to_lowercase()
         };
         // Unified Glyph prompt: same prompt on every OS. zsh gets it through
-        // ZDOTDIR (keeps -l so user profiles load); bash through --rcfile
-        // (which sources /etc/profile and the user's profile itself).
-        let mut login_shell = !cfg!(windows) && !basename.is_empty();
+        // ZDOTDIR; bash through --rcfile.
+        // Login shells are only used on macOS: they are the Terminal.app
+        // convention and rebuild PATH (path_helper, Homebrew) on GUI
+        // launches. Linux terminals spawn non-login shells (GNOME Terminal,
+        // Konsole, xterm...) — replaying /etc/profile there makes distros
+        // like Kali print their developer MOTD ("Message from Kali
+        // developers") on every new terminal, because their MOTD hook lives
+        // in /etc/profile.d and only runs on login shells. The user's config
+        // (interactive rc files) is still loaded either way.
+        let mut login_shell = cfg!(target_os = "macos") && !basename.is_empty();
         if let Some((dir, style)) = crate::app::shell_integration() {
             match basename.as_str() {
                 "zsh" => {
@@ -163,7 +170,7 @@ impl PtyHandle {
                     cmd.arg("--rcfile");
                     cmd.arg(dir.join("bashrc"));
                     cmd.env("GLYPH_STYLE", &style);
-                    login_shell = false; // the rcfile sources profiles itself
+                    login_shell = false; // the rcfile chains the user's profiles
                 }
                 _ => {}
             }
