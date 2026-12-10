@@ -1010,6 +1010,9 @@ pub struct GlyphApp {
     /// Set when a PTY produced output this frame; drives event-driven
     /// repaints so idle windows do not render at 60 FPS.
     pty_activity: bool,
+    /// Rects of the active tab's panes from the last rendered frame; used to
+    /// route file drops to the pane under the cursor (tmux-like splits).
+    pane_rects: Vec<(usize, egui::Rect)>,
     shortcuts: Shortcuts,
     /// Action whose shortcut is being recorded in the settings UI.
     rebinding_shortcut: Option<Action>,
@@ -1080,6 +1083,7 @@ impl GlyphApp {
             glyph_prompt: cfg.glyph_prompt,
             prompt_style: cfg.prompt_style.clone(),
             pty_activity: false,
+            pane_rects: Vec::new(),
             shortcuts: cfg.shortcuts.clone(),
             rebinding_shortcut: None,
             shortcut_error: None,
@@ -1687,7 +1691,18 @@ impl GlyphApp {
     }
 
     fn send_text(&mut self, text: &str) {
-        let pane = self.active_pane_mut();
+        let pane_id = self.tabs[self.active].active_pane_id;
+        self.send_text_to_pane(pane_id, text);
+    }
+
+    /// Write text into a specific pane's PTY (same semantics as `send_text`).
+    fn send_text_to_pane(&mut self, pane_id: usize, text: &str) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Some(pane) = tab.pane_mut(pane_id) else {
+            return;
+        };
         pane.term.scroll_view_to_bottom();
         if pane.term.bracketed_paste && text.contains('\n') {
             let mut buf = Vec::new();
@@ -1698,6 +1713,47 @@ impl GlyphApp {
         } else {
             let _ = pane.pty.write(text.as_bytes());
         }
+    }
+
+    /// Drag & drop of files from the desktop/file manager: type the dropped
+    /// paths into the pane under the cursor (or the focused pane), quoted so
+    /// the shell parses them as single arguments (like iTerm2/Windows
+    /// Terminal). Dropping is owned by the app, never forwarded as keystrokes.
+    fn handle_file_drop(&mut self, ctx: &egui::Context) {
+        let (dropped, pointer) = ctx
+            .input(|i| (i.raw.dropped_files.clone(), i.pointer.latest_pos()));
+        if dropped.is_empty() {
+            return;
+        }
+        // Drops are ignored while a modal owns the window, like keyboard input.
+        if self.show_settings || self.rename_open || self.color_open || self.split_open {
+            return;
+        }
+        let Some(payload) = format_dropped_paths(&dropped) else {
+            self.set_status("El elemento arrastrado no es un archivo");
+            return;
+        };
+        // Route to the pane under the pointer when the tab has splits.
+        let target = {
+            let tab = &self.tabs[self.active];
+            pointer
+                .and_then(|pos| {
+                    self.pane_rects
+                        .iter()
+                        .find(|(_, rect)| rect.contains(pos))
+                        .map(|(id, _)| *id)
+                })
+                .filter(|id| tab.panes.iter().any(|p| p.id == *id))
+                .unwrap_or(tab.active_pane_id)
+        };
+        self.tabs[self.active].active_pane_id = target;
+        self.send_text_to_pane(target, &payload);
+        let count = dropped.iter().filter(|f| f.path.is_some()).count();
+        self.set_status(if count <= 1 {
+            "Ruta insertada".to_string()
+        } else {
+            format!("{count} rutas insertadas")
+        });
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -2421,6 +2477,9 @@ impl GlyphApp {
                         border_dim,
                     );
                 }
+                // Keep the fresh rects for the file-drop handler of the next
+                // frame (drops must reach the pane under the cursor).
+                self.pane_rects = pane_rects.clone();
 
                 // 2) Render de cada panel
                 let mut focus_req: Option<usize> = None;
@@ -2449,6 +2508,42 @@ impl GlyphApp {
                     if let Some(st) = out.status {
                         statuses.push(st);
                     }
+                }
+
+                // 3) Drag & drop de archivos: overlay de feedback mientras un
+                // archivo (o varios) del sistema operativo sobrevuela la
+                // terminal; la inserción real la hace handle_file_drop.
+                let overlays_open =
+                    self.show_settings || self.rename_open || self.color_open || self.split_open;
+                let hovered_files: Vec<egui::HoveredFile> =
+                    ui.input(|i| i.raw.hovered_files.clone());
+                if !hovered_files.is_empty() && !overlays_open {
+                    let count = hovered_files.len();
+                    let tint = Color32::from_rgba_unmultiplied(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        26,
+                    );
+                    painter.rect_filled(area, 12.0, tint);
+                    painter.rect_stroke(
+                        area.shrink(6.0),
+                        12.0,
+                        Stroke::new(1.6, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    let hint = if count > 1 {
+                        format!("Suelta para insertar {count} rutas")
+                    } else {
+                        "Suelta para insertar la ruta".to_string()
+                    };
+                    painter.text(
+                        area.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &hint,
+                        FontId::proportional(self.font_size + 4.0),
+                        to_color32(self.theme.fg),
+                    );
                 }
 
                 if let Some(id) = focus_req {
@@ -3898,6 +3993,7 @@ impl eframe::App for GlyphApp {
         }
         self.handle_global_shortcuts(ctx);
         self.handle_input(ctx);
+        self.handle_file_drop(ctx);
         self.update_viewport_title(ctx);
 
         self.render_tab_bar(ctx);
@@ -3947,6 +4043,56 @@ const TAB_COLORS: [Color32; 8] = [
     Color32::from_rgb(0x8a, 0x93, 0x9e),
     Color32::from_rgb(0x2d, 0xd4, 0xbf),
 ];
+
+/// Format a filesystem path so a shell parses it as a single argument:
+/// unquoted when safe, quoted only when it contains characters the shell
+/// would interpret (spaces, quotes, `$`, globs...).
+fn path_for_shell(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    if text.is_empty() || text.chars().any(|c| c.is_control()) {
+        // Control characters would corrupt the command line; drop the file.
+        return String::new();
+    }
+    #[cfg(windows)]
+    {
+        // PowerShell/cmd quote with double quotes (single quotes are literal
+        // in cmd). An embedded double quote cannot appear in a real path.
+        if text.contains(' ') || text.contains('\t') {
+            return format!("\"{text}\"");
+        }
+        text
+    }
+    #[cfg(not(windows))]
+    {
+        // POSIX shells: single-quote, escaping embedded quotes ('it'\''s').
+        let safe = text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '%' | '+' | '=' | ',')
+        });
+        if safe {
+            text
+        } else {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
+    }
+}
+
+/// Build the text to type when files are dropped on the terminal: one
+/// shell-ready path per file, space separated. Returns `None` when the drop
+/// carried no usable file path (e.g. in-memory data from a web browser).
+fn format_dropped_paths(files: &[egui::DroppedFile]) -> Option<String> {
+    let parts: Vec<String> = files
+        .iter()
+        .filter_map(|file| file.path.as_ref())
+        .map(|path| path_for_shell(path))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
 
 fn collect_commands() -> Vec<String> {
     let mut commands = vec![
@@ -5735,5 +5881,89 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn path_for_shell_leaves_safe_paths_unquoted() {
+        assert_eq!(
+            path_for_shell(std::path::Path::new("/home/mario/file.txt")),
+            "/home/mario/file.txt"
+        );
+        assert_eq!(
+            path_for_shell(std::path::Path::new("/etc/config.d/app.conf")),
+            "/etc/config.d/app.conf"
+        );
+        assert_eq!(
+            path_for_shell(std::path::Path::new("/opt/mi-app/bin/glyph")),
+            "/opt/mi-app/bin/glyph"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_for_shell_quotes_paths_the_shell_would_misparse() {
+        // Spaces need quoting.
+        assert_eq!(
+            path_for_shell(std::path::Path::new("/home/mario/mis archivos")),
+            "'/home/mario/mis archivos'"
+        );
+        // Embedded single quotes are escaped the POSIX way ('it'\''s').
+        assert_eq!(
+            path_for_shell(std::path::Path::new("/home/user's/dir")),
+            "'/home/user'\\''s/dir'"
+        );
+        // Shell metacharacters force quoting too.
+        assert_eq!(path_for_shell(std::path::Path::new("/tmp/$HOME")), "'/tmp/$HOME'");
+        assert_eq!(path_for_shell(std::path::Path::new("/tmp/a*b")), "'/tmp/a*b'");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_for_shell_quotes_windows_paths_with_double_quotes() {
+        assert_eq!(
+            path_for_shell(std::path::Path::new(r"C:\Users\mario\file.txt")),
+            r"C:\Users\mario\file.txt"
+        );
+        assert_eq!(
+            path_for_shell(std::path::Path::new(r"C:\Users\mario\mis archivos")),
+            "\"C:\\Users\\mario\\mis archivos\""
+        );
+    }
+
+    #[test]
+    fn path_for_shell_rejects_control_characters() {
+        assert_eq!(path_for_shell(std::path::Path::new("/tmp/a\nb")), "");
+        assert_eq!(path_for_shell(std::path::Path::new("")), "");
+    }
+
+    #[test]
+    fn format_dropped_paths_joins_multiple_files_with_space() {
+        let files = vec![
+            egui::DroppedFile {
+                path: Some(std::path::PathBuf::from("/tmp/a.txt")),
+                ..Default::default()
+            },
+            egui::DroppedFile {
+                path: Some(std::path::PathBuf::from("/tmp/b c.txt")),
+                ..Default::default()
+            },
+            egui::DroppedFile {
+                path: None,
+                ..Default::default()
+            },
+        ];
+        let joined = if cfg!(windows) {
+            "/tmp/a.txt \"/tmp/b c.txt\""
+        } else {
+            "/tmp/a.txt '/tmp/b c.txt'"
+        };
+        assert_eq!(format_dropped_paths(&files).as_deref(), Some(joined));
+    }
+
+    #[test]
+    fn format_dropped_paths_ignores_drops_without_file_path() {
+        // In-memory drops (e.g. images dragged from a browser) carry no path.
+        let files = vec![egui::DroppedFile::default()];
+        assert_eq!(format_dropped_paths(&files), None);
     }
 }
