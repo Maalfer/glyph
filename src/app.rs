@@ -1019,6 +1019,9 @@ pub struct GlyphApp {
     saved_window_at: std::time::Instant,
     ctx: Option<egui::Context>,
     dock_icon_frames: u32,
+    /// Last known window focus state, used to re-assert the Dock icon when the
+    /// app becomes active again (AppKit may drop it while idle).
+    window_focused: bool,
     glyph_prompt: bool,
     prompt_style: String,
     /// Set when a PTY produced output this frame; drives event-driven
@@ -1094,6 +1097,7 @@ impl GlyphApp {
             saved_window_at: std::time::Instant::now(),
             ctx: Some(cc.egui_ctx.clone()),
             dock_icon_frames: 0,
+            window_focused: false,
             glyph_prompt: cfg.glyph_prompt,
             prompt_style: cfg.prompt_style.clone(),
             pty_activity: false,
@@ -3987,7 +3991,13 @@ impl eframe::App for GlyphApp {
             }
             // Keep the Dock icon permanent: AppKit can reset the application
             // icon on activations, fullscreen transitions or space changes,
-            // so re-assert it about once a second, forever.
+            // so re-assert it whenever the app regains focus and, as a slow
+            // fallback, about once a second while it keeps rendering.
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if focused && !self.window_focused {
+                crate::macos_window::set_dock_icon();
+            }
+            self.window_focused = focused;
             if self.dock_icon_frames % 60 == 0 {
                 crate::macos_window::set_dock_icon();
             }
