@@ -375,11 +375,9 @@ pub struct Terminal {
     pub title: String,
     pub has_osc_title: bool,
     parser: Parser,
-    // defaults (theme)
     pub default_fg: Color,
     pub default_bg: Color,
     pub is_light_theme: bool,
-    // current style
     fg: Color,
     bg: Color,
     bold: bool,
@@ -388,12 +386,10 @@ pub struct Terminal {
     underline: bool,
     strikethrough: bool,
     inverse: bool,
-    // scroll region
     scroll_top: usize,
     scroll_bottom: usize, // inclusive
     saved: Option<SavedCursor>,
     saved_alt: Option<SavedCursor>,
-    // alternate screen
     pub alt_screen: Option<Vec<Vec<Cell>>>,
     alt_cursor: Option<Cursor>,
     alt_scrollback: Option<VecDeque<Vec<Cell>>>,
@@ -409,28 +405,22 @@ pub struct Terminal {
     pub modify_other_keys: u8,
     kitty_stack_main: Vec<u16>,
     kitty_stack_alt: Vec<u16>,
-    // synchronized output (?2026h / ?2026l)
+    // Synchronized output (?2026h / ?2026l)
     pub synchronized_output: bool,
     sync_snapshot: Option<(Vec<Vec<Cell>>, Cursor, usize, usize)>,
     sync_started_at: Option<Instant>,
-    // wrap & repeat state
     wrap_pending: bool,
     last_char: Option<char>,
     dec_graphics: bool,
-    // scrollback view offset (0 = bottom/live)
+    /// Scrollback view offset (0 = live view).
     pub scroll_offset: usize,
-    // dirty flag
     pub dirty: bool,
-    // response buffer to send back to PTY
     pub responses: Vec<Vec<u8>>,
-    // OSC 52 clipboard writes to flush to OS clipboard
     pub clipboard_writes: Vec<String>,
-    // OSC 8 hyperlinks
     pub hyperlinks: Vec<String>,
     current_hyperlink: u16,
-    // working directory reported by the shell (OSC 7 / OSC 9;9)
+    /// Working directory reported by the shell (OSC 7 / OSC 9;9).
     pub cwd: Option<String>,
-    // pixel size hints for CSI 14t / 16t
     pub cell_pixel_w: u16,
     pub cell_pixel_h: u16,
 }

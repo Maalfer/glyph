@@ -26,22 +26,16 @@ objc2 = "0.5.3"
 objc2-app-kit = { version = "0.2.2", default-features = false, features = [
   "std",
   "NSApplication",
-  "NSColor",
+  "NSEvent",
   "NSImage",
-  "NSResponder",
-  "NSView",
-  "NSWindow",
-  "objc2-quartz-core",
+  "NSMenu",
+  "NSMenuItem",
 ] }
 objc2-foundation = { version = "0.2.2", default-features = false, features = [
   "std",
   "NSData",
+  "NSString",
 ] }
-objc2-quartz-core = { version = "0.2.2", default-features = false, features = [
-  "std",
-  "CALayer",
-] }
-raw-window-handle = "0.6"
 
 [build-dependencies]
 # Not target-gated: the build script references the crate unconditionally

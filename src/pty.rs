@@ -181,7 +181,6 @@ impl PtyHandle {
                 cmd.arg("-l");
             }
         }
-        // Set cwd: user-configured startup dir > home/user profile
         let requested_dir = cwd.filter(|p| std::path::Path::new(p).is_dir());
         if let Some(dir) = requested_dir {
             cmd.cwd(dir);

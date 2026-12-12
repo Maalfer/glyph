@@ -483,11 +483,10 @@ pub fn url_at_cell(term: &Terminal, row: usize, col: usize) -> Option<String> {
 }
 
 pub fn open_external_url(url: &str) {
-    // Only allow http:// and https:// for security (file:// could expose local files)
+    // Only allow http:// and https:// (file:// could expose local files).
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
-    // Additional validation: reject URLs with control characters or suspicious patterns
     if url.chars().any(|c| c.is_control()) {
         return;
     }
@@ -537,14 +536,13 @@ pub fn shell_escape_paths(paths: &[PathBuf]) -> String {
 pub fn read_primary_selection_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        // Use absolute paths to prevent PATH hijacking
+        // Use absolute paths to prevent PATH hijacking.
         let candidates: [(&str, &[&str]); 3] = [
             ("/usr/bin/wl-paste", &["--primary", "--no-newline"]),
             ("/usr/bin/xclip", &["-selection", "primary", "-o"]),
             ("/usr/bin/xsel", &["--primary", "--output"]),
         ];
         for (cmd, args) in candidates {
-            // Only execute if the binary exists at the expected path
             if std::path::Path::new(cmd).exists() {
                 if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
                     if out.status.success() {

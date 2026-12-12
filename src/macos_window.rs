@@ -1,17 +1,21 @@
-//! Native macOS window polish: rounded corners like standard apps.
+//! Native macOS window integration.
 //!
-//! The window is borderless (`ViewportBuilder::with_decorations(false)`), and
-//! macOS renders borderless windows with square corners. Standard macOS
-//! windows are rounded (~10pt, Big Sur and later), so we replicate that by
-//! clipping the content view's layer and making the window background
-//! transparent: the corners then see through to the desktop exactly like any
-//! native window, and the shadow follows the rounded shape.
+//! Glyph keeps its custom tab bar, but on macOS the window uses the system
+//! title bar: AppKit draws the real traffic lights (close/minimize/zoom) and
+//! the tab bar extends behind a transparent title bar, like Safari or Xcode.
+//!
+//! The settings entry also lives where macOS users expect it: in the native
+//! menu bar (`Glyph Terminal > Ajustes…`, `⌘,`). Menu actions are queued here
+//! and drained by the egui app on the next frame.
 
+use eframe::egui;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSColor, NSImage, NSView, NSWindow};
-use objc2_foundation::{MainThreadMarker, NSData};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+use objc2::{ffi, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem};
+use objc2_foundation::{MainThreadMarker, NSData, NSString};
 use std::cell::RefCell;
+use std::sync::{Mutex, OnceLock};
 
 thread_local! {
     /// Decoded logo, cached on the main thread so repeated icon re-asserts
@@ -19,8 +23,67 @@ thread_local! {
     static DOCK_ICON: RefCell<Option<Retained<NSImage>>> = const { RefCell::new(None) };
 }
 
-/// Corner radius of native macOS windows (Big Sur and later).
-const CORNER_RADIUS: f64 = 10.0;
+/// Actions that the native menu bar can ask the egui app to perform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    OpenSettings,
+    NewTab,
+    CloseTab,
+    SplitVertical,
+    SplitHorizontal,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ToggleMaximized,
+    ToggleFullscreen,
+}
+
+impl MenuCommand {
+    fn tag(self) -> isize {
+        match self {
+            Self::OpenSettings => 1,
+            Self::NewTab => 2,
+            Self::CloseTab => 3,
+            Self::SplitVertical => 4,
+            Self::SplitHorizontal => 5,
+            Self::ZoomIn => 6,
+            Self::ZoomOut => 7,
+            Self::ZoomReset => 8,
+            Self::ToggleMaximized => 9,
+            Self::ToggleFullscreen => 10,
+        }
+    }
+
+    fn from_tag(tag: isize) -> Option<Self> {
+        Some(match tag {
+            1 => Self::OpenSettings,
+            2 => Self::NewTab,
+            3 => Self::CloseTab,
+            4 => Self::SplitVertical,
+            5 => Self::SplitHorizontal,
+            6 => Self::ZoomIn,
+            7 => Self::ZoomOut,
+            8 => Self::ZoomReset,
+            9 => Self::ToggleMaximized,
+            10 => Self::ToggleFullscreen,
+            _ => return None,
+        })
+    }
+}
+
+/// Commands clicked in the native menu but not applied yet. AppKit callbacks
+/// run outside of egui's update, so they are queued and drained at the start
+/// of the next frame.
+static PENDING_MENU_COMMANDS: Mutex<Vec<MenuCommand>> = Mutex::new(Vec::new());
+
+/// egui context used to wake the UI once a menu command is queued. Set once
+/// the app is created (menu actions can only happen after that).
+static UI_CONTEXT: OnceLock<egui::Context> = OnceLock::new();
+
+const CMD: NSEventModifierFlags = NSEventModifierFlags::NSEventModifierFlagCommand;
+const SHIFT: NSEventModifierFlags = NSEventModifierFlags::NSEventModifierFlagShift;
+const OPTION: NSEventModifierFlags = NSEventModifierFlags::NSEventModifierFlagOption;
+const CONTROL: NSEventModifierFlags = NSEventModifierFlags::NSEventModifierFlagControl;
 
 /// Give the running process the app logo as its Dock icon.
 ///
@@ -62,6 +125,270 @@ pub fn set_dock_icon() {
     });
 }
 
+/// Install Glyph's native macOS menu bar.
+///
+/// Winit installs a minimal default menu (About/Hide/Quit) right before the
+/// app is created; winit explicitly allows replacing it from
+/// `applicationDidFinishLaunching` onward. Glyph installs a complete Spanish
+/// menu that also exposes Ajustes (`⌘,`) and the main terminal actions.
+///
+/// Must run on the main thread (it does, from `GlyphApp::new`).
+pub fn install_menu(ctx: &egui::Context) {
+    let _ = UI_CONTEXT.set(ctx.clone());
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if !register_menu_action_method() {
+        eprintln!("No se pudo registrar el menú nativo de Glyph Terminal");
+        return;
+    }
+
+    let app = NSApplication::sharedApplication(mtm);
+    let menubar = NSMenu::new(mtm);
+
+    // --- Menú de la aplicación -------------------------------------------
+    let app_menu_item = NSMenuItem::new(mtm);
+    let app_menu = NSMenu::new(mtm);
+    unsafe { app_menu.setTitle(&NSString::from_str("Glyph Terminal")) };
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Acerca de Glyph Terminal",
+        Some(sel!(orderFrontStandardAboutPanel:)),
+        None,
+        None,
+    ));
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Ajustes…",
+        Some(sel!(glyphMenuCommand:)),
+        Some((",", CMD)),
+        Some(MenuCommand::OpenSettings),
+    ));
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+    let services_menu = NSMenu::new(mtm);
+    unsafe { services_menu.setTitle(&NSString::from_str("Servicios")) };
+    let services_item = menu_item(mtm, "Servicios", None, None, None);
+    services_item.setSubmenu(Some(&services_menu));
+    app_menu.addItem(&services_item);
+
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Ocultar Glyph Terminal",
+        Some(sel!(hide:)),
+        Some(("h", CMD)),
+        None,
+    ));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Ocultar otros",
+        Some(sel!(hideOtherApplications:)),
+        Some(("h", CMD | OPTION)),
+        None,
+    ));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Mostrar todo",
+        Some(sel!(unhideAllApplications:)),
+        None,
+        None,
+    ));
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "Salir de Glyph Terminal",
+        Some(sel!(terminate:)),
+        Some(("q", CMD)),
+        None,
+    ));
+    app_menu_item.setSubmenu(Some(&app_menu));
+    menubar.addItem(&app_menu_item);
+
+    // --- Terminal ---------------------------------------------------------
+    let terminal_menu = NSMenu::new(mtm);
+    unsafe { terminal_menu.setTitle(&NSString::from_str("Terminal")) };
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Nueva pestaña",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("t", CMD)),
+        Some(MenuCommand::NewTab),
+    ));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Cerrar pestaña",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("w", CMD)),
+        Some(MenuCommand::CloseTab),
+    ));
+    terminal_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Dividir en vertical",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("d", CMD)),
+        Some(MenuCommand::SplitVertical),
+    ));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Dividir en horizontal",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("d", CMD | SHIFT)),
+        Some(MenuCommand::SplitHorizontal),
+    ));
+    terminal_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Aumentar tamaño de fuente",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("+", CMD)),
+        Some(MenuCommand::ZoomIn),
+    ));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Reducir tamaño de fuente",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("-", CMD)),
+        Some(MenuCommand::ZoomOut),
+    ));
+    terminal_menu.addItem(&menu_item(
+        mtm,
+        "Restablecer tamaño de fuente",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("0", CMD)),
+        Some(MenuCommand::ZoomReset),
+    ));
+    let terminal_item = menu_item(mtm, "Terminal", None, None, None);
+    terminal_item.setSubmenu(Some(&terminal_menu));
+    menubar.addItem(&terminal_item);
+
+    // --- Ventana ----------------------------------------------------------
+    let window_menu = NSMenu::new(mtm);
+    unsafe { window_menu.setTitle(&NSString::from_str("Ventana")) };
+    window_menu.addItem(&menu_item(
+        mtm,
+        "Minimizar",
+        Some(sel!(performMiniaturize:)),
+        Some(("m", CMD)),
+        None,
+    ));
+    window_menu.addItem(&menu_item(
+        mtm,
+        "Zoom",
+        Some(sel!(glyphMenuCommand:)),
+        None,
+        Some(MenuCommand::ToggleMaximized),
+    ));
+    window_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    window_menu.addItem(&menu_item(
+        mtm,
+        "Pantalla completa",
+        Some(sel!(glyphMenuCommand:)),
+        Some(("f", CONTROL | CMD)),
+        Some(MenuCommand::ToggleFullscreen),
+    ));
+    let window_item = menu_item(mtm, "Ventana", None, None, None);
+    window_item.setSubmenu(Some(&window_menu));
+    menubar.addItem(&window_item);
+
+    unsafe {
+        app.setServicesMenu(Some(&services_menu));
+        app.setMainMenu(Some(&menubar));
+    }
+}
+
+/// Drain the commands queued by the native menu bar (once per frame).
+pub fn take_pending_commands() -> Vec<MenuCommand> {
+    PENDING_MENU_COMMANDS
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
+fn enqueue_command(command: MenuCommand) {
+    if let Ok(mut queue) = PENDING_MENU_COMMANDS.lock() {
+        queue.push(command);
+    }
+    // The window renders on demand (idle windows schedule no frames), so a
+    // menu click must wake egui explicitly.
+    if let Some(ctx) = UI_CONTEXT.get() {
+        ctx.request_repaint();
+    }
+}
+
+/// Build one `NSMenuItem`. `command` items use the shared target-action
+/// selector and carry the command in their `tag`; `key` is an optional
+/// `(key equivalent, modifiers)` pair.
+fn menu_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: Option<(&str, NSEventModifierFlags)>,
+    command: Option<MenuCommand>,
+) -> Retained<NSMenuItem> {
+    let title = NSString::from_str(title);
+    let (key_equivalent, modifiers) = match key {
+        Some((key, modifiers)) => (NSString::from_str(key), modifiers),
+        None => (NSString::from_str(""), CMD),
+    };
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &title, action, &key_equivalent)
+    };
+    if let Some(command) = command {
+        unsafe { item.setTag(command.tag()) };
+    }
+    if key.is_some() {
+        item.setKeyEquivalentModifierMask(modifiers);
+    }
+    item
+}
+
+/// Add `glyphMenuCommand:` to `NSObject` (winit's app delegate inherits it),
+/// so a nil-target menu item can deliver the click to us. Reuses the same
+/// minimal `class_addMethod` approach as `application:openURLs:` below.
+fn register_menu_action_method() -> bool {
+    let selector: Sel = sel!(glyphMenuCommand:);
+    let Some(class) = AnyClass::get("NSObject") else {
+        return false;
+    };
+    if class.instance_method(selector).is_some() {
+        return true;
+    }
+
+    unsafe extern "C" fn glyph_menu_command(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        sender: *mut AnyObject,
+    ) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if sender.is_null() {
+                return;
+            }
+            let tag: isize = unsafe { msg_send![sender, tag] };
+            if let Some(command) = MenuCommand::from_tag(tag) {
+                enqueue_command(command);
+            }
+        }));
+    }
+
+    type MenuActionFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject);
+    let imp: Imp = unsafe { std::mem::transmute(glyph_menu_command as MenuActionFn) };
+    let encoding = b"v@:@\0";
+    let class_ptr = class as *const AnyClass as *mut ffi::objc_class;
+    let added: u8 = unsafe {
+        ffi::class_addMethod(
+            class_ptr,
+            selector.as_ptr(),
+            Some(imp),
+            encoding.as_ptr().cast(),
+        )
+    } as u8;
+    added != 0
+}
+
 /// Handle files and folders opened from Finder, Spotlight, `open`, or a
 /// LaunchServices default-app association.
 ///
@@ -71,9 +398,6 @@ pub fn set_dock_icon() {
 /// Glyph Terminal process; this also works when an app instance is already
 /// running, and it also preserves launch-time `open` events.
 pub fn register_open_urls_handler() {
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{ffi, sel};
-
     const CLASS_NAME: &str = "NSObject";
     let selector: Sel = sel!(application:openURLs:);
     let Some(class) = AnyClass::get(CLASS_NAME) else {
@@ -116,9 +440,7 @@ pub fn register_open_urls_handler() {
     }
 }
 
-fn opened_paths(urls: *mut objc2::runtime::AnyObject) -> Vec<std::path::PathBuf> {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
+fn opened_paths(urls: *mut AnyObject) -> Vec<std::path::PathBuf> {
     use std::ffi::{c_char, CStr};
 
     let mut paths = Vec::new();
@@ -181,44 +503,4 @@ fn current_invocation_has_targets() -> bool {
         }
     }
     false
-}
-
-/// Attempt to round the corners of the main window.
-///
-/// Returns `true` once applied. The window handle only becomes valid from the
-/// first rendered frame, so callers should keep retrying until this succeeds.
-pub fn apply_rounded_corners(frame: &eframe::Frame) -> bool {
-    let Ok(handle) = frame.window_handle() else {
-        return false;
-    };
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return false;
-    };
-
-    let Some(view) = (unsafe { Retained::retain(appkit.ns_view.as_ptr() as *mut NSView) }) else {
-        return false;
-    };
-    let Some(window) = view.window() else {
-        return false;
-    };
-
-    unsafe {
-        // Transparent background so the clipped corners reveal the desktop.
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setOpaque(false);
-        window.setHasShadow(true);
-
-        if let Some(content) = window.contentView() {
-            content.setWantsLayer(true);
-            if let Some(layer) = unsafe { content.layer() } {
-                layer.setCornerRadius(CORNER_RADIUS);
-                layer.setMasksToBounds(true);
-            }
-        }
-
-        // Recompute the shadow so it hugs the rounded shape.
-        window.invalidateShadow();
-    }
-
-    true
 }

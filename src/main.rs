@@ -28,9 +28,7 @@ fn load_icon() -> Option<eframe::egui::viewport::IconData> {
 }
 
 fn shell_quote(value: &str) -> String {
-    // Reject values with control characters that could cause issues
     if value.chars().any(|c| c.is_control()) {
-        // Return an empty string as a safe fallback
         return String::new();
     }
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -197,17 +195,29 @@ fn main() -> Result<()> {
         .with_app_id("glyph-terminal")
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([500.0, 300.0])
-        // Borderless on every platform: the UI draws its own window controls,
-        // so native macOS traffic lights (and any OS title bar) must not show.
-        // Borderless is also what enables the custom rounded corners on macOS.
-        .with_decorations(false)
-        // Transparent surface on macOS so the rounded window corners (applied
-        // natively in macos_window.rs) reveal the desktop instead of a black
-        // square corner.
-        .with_transparent(cfg!(target_os = "macos"))
         // Accept OS file drops (e.g. dragging a file into the terminal inserts
         // its path). Required on Windows and harmless on other platforms.
         .with_drag_and_drop(true);
+
+    #[cfg(target_os = "macos")]
+    {
+        // Native macOS title bar: AppKit draws the real traffic lights and
+        // their rounded window corners. The tab bar is extended behind a
+        // transparent title bar (like Safari/Xcode), with the title text
+        // hidden, so the custom chrome still reaches the top edge.
+        viewport = viewport
+            .with_decorations(true)
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_titlebar_buttons_shown(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Borderless on Linux/Windows: the UI draws its own window controls.
+        viewport = viewport.with_decorations(false);
+    }
 
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

@@ -1,9 +1,8 @@
 //! Configurable keyboard shortcuts.
 //!
-//! Every user-facing action that has a key binding is declared in [`Action`].
-//! Defaults live here, and the current bindings are persisted in the config
-//! file (`shortcut.<action>=ctrl+shift+t`). The settings UI lets the user
-//! record a new combination and refuses duplicates.
+//! Defaults live here and user overrides are persisted in the config file as
+//! `shortcut.<action>=...`. The settings UI records new combinations and
+//! rejects duplicates.
 
 use eframe::egui::{self, Key, Modifiers};
 

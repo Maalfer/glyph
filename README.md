@@ -27,7 +27,7 @@
 
 - **Terminal real** — PTY nativo, shells interactivas de verdad (bash, zsh, fish, PowerShell…).
 - **Pestañas** — múltiples terminales en una ventana, con **colores opcionales por pestaña** para organizar tu trabajo.
-- **Splits tipo tmux** — divide la vista horizontal o verticalmente y **arrstra los separadores** para redimensionar.
+- **Paneles divididos** — divide la vista horizontal o verticalmente y **arrastra los separadores** para redimensionar.
 - **Sugerencias inline** — autocompletado de comandos mientras escribes, directamente en el prompt.
 - **Temas** — Dracula, Nord, Monokai, Solarized, tema claro y más, con selector visual integrado.
 - **Atajos de teclado** — todo lo importante a un Ctrl+Shift de distancia (ver la tabla de atajos más abajo).
@@ -36,9 +36,9 @@
 
 ## Capturas
 
-| Ventana principal | Splits tipo tmux |
+| Ventana principal | Paneles divididos |
 | --- | --- |
-| ![Ventana principal](screenshots/main-window.png) | ![Splits](screenshots/splits.png) |
+| ![Ventana principal](screenshots/main-window.png) | ![Paneles divididos](screenshots/splits.png) |
 
 | Color de pestaña | Selector de temas |
 | --- | --- |
