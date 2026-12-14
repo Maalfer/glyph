@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Key, Modifiers, RichText, Stroke,
     TextEdit,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 const PANEL: Color32 = Color32::from_rgb(0x12, 0x14, 0x1c);
 const PANEL_2: Color32 = Color32::from_rgb(0x18, 0x1b, 0x24);
@@ -879,6 +879,8 @@ impl PaneNode {
 }
 
 struct Tab {
+    /// Stable identity across reorders (for per-tab animation state).
+    id: u64,
     panes: Vec<Pane>,
     root: PaneNode,
     active_pane_id: usize,
@@ -973,9 +975,10 @@ impl Pane {
 }
 
 impl Tab {
-    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize) -> Self {
+    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize, id: u64) -> Self {
         let pane = Pane::new(0, pty, cols, rows, theme);
         Self {
+            id,
             panes: vec![pane],
             root: PaneNode::Leaf(0),
             active_pane_id: 0,
@@ -1049,6 +1052,22 @@ pub struct GlyphApp {
     /// Index of the tab currently being dragged to reorder (updated as
     /// it swaps past neighbours), `None` when no tab drag is in flight.
     drag_tab_idx: Option<usize>,
+    /// While dragging a tab: pointer x at grab time and the tab's slot
+    /// left edge then. The dragged tab is painted following the pointer
+    /// from the grab point (not just after the first swap), and its
+    /// FLIP entry tracks the painted position so dropping glides it
+    /// into its slot.
+    drag_follow_start_pos: Option<f32>,
+    drag_follow_origin_left: Option<f32>,
+    /// Next stable tab id to hand out (see `Tab::id`).
+    next_tab_id: u64,
+    /// Per-tab animated left edge (screen coords) for smooth tab
+    /// displacement (FLIP): eased toward the layout slot each frame so
+    /// reorders/opens/closes slide instead of jumping.
+    tab_anim_left: HashMap<u64, f32>,
+    /// Tab bar scroll offset last frame; a change snaps the animation
+    /// to the slots so scrolling never leaves tabs trailing behind.
+    last_tab_scroll_offset: f32,
     /// Set when the last tab/pane is closed: the window itself should
     /// close (like Terminal.app ⌘W on the last tab). Processed at the
     /// top of `update`, where a viewport command can be sent.
@@ -1094,7 +1113,7 @@ impl GlyphApp {
         // bar (Ajustes, terminal actions and window controls).
         #[cfg(target_os = "macos")]
         crate::macos_window::install_menu(&cc.egui_ctx);
-        let mut first = Tab::new(pty, cols, rows, &theme, 0);
+        let mut first = Tab::new(pty, cols, rows, &theme, 0, 0);
         first.panes[0].term.max_scrollback = cfg.max_scrollback;
         first.new_tab_title_pending = true;
         first.initial_cwd = first.panes[0].pty.cwd();
@@ -1133,6 +1152,11 @@ impl GlyphApp {
             pending_tab_color: None,
             split_open: false,
             drag_tab_idx: None,
+            drag_follow_start_pos: None,
+            drag_follow_origin_left: None,
+            next_tab_id: 1,
+            tab_anim_left: HashMap::new(),
+            last_tab_scroll_offset: 0.0,
             exit_requested: false,
             custom_color: String::new(),
             last_viewport_title: String::new(),
@@ -1460,7 +1484,9 @@ impl GlyphApp {
                 let initial_cwd = pty.cwd();
                 self.wire_pty_wake(&pty);
                 let index = self.tabs.len();
-                let mut tab = Tab::new(pty, cols, rows, &self.theme, index);
+                let tab_id = self.next_tab_id;
+                self.next_tab_id += 1;
+                let mut tab = Tab::new(pty, cols, rows, &self.theme, index, tab_id);
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 tab.new_tab_title_pending = true;
                 tab.initial_cwd = initial_cwd;
@@ -2337,6 +2363,7 @@ impl GlyphApp {
                     let mut drag_tab_idx: Option<usize> = self.drag_tab_idx;
                     let mut drag_started_idx: Option<usize> = None;
                     let mut drag_stopped = false;
+                    let mut tab_animating = false;
 
                     // On macOS the native traffic lights are drawn by AppKit
                     // over the top-left corner of this bar. Reserve their space
@@ -2352,7 +2379,10 @@ impl GlyphApp {
                         });
                     }
 
-                    egui::ScrollArea::horizontal()
+                    let drag_pointer_x = ui
+                        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                        .map(|p| p.x);
+                    let scroll_output = egui::ScrollArea::horizontal()
                         .id_salt("tabs_scroll")
                         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
@@ -2386,6 +2416,60 @@ impl GlyphApp {
                                     egui::Sense::click_and_drag(),
                                 );
                                 tab_rects.push(rect);
+                                // FLIP animation: ease this tab's painted
+                                // left edge toward its layout slot so
+                                // reorders/opens/closes slide smoothly.
+                                // Hit-testing stays on the layout rect;
+                                // only painting is offset. The tab being
+                                // dragged instead follows the pointer from
+                                // the grab point, and its FLIP entry tracks
+                                // the painted spot so dropping glides it
+                                // into its slot from under the cursor.
+                                let follow_dx: Option<f32> =
+                                    if drag_tab_idx == Some(i) {
+                                        match (
+                                            self.drag_follow_start_pos,
+                                            self.drag_follow_origin_left,
+                                            drag_pointer_x,
+                                        ) {
+                                            (Some(sp), Some(ol), Some(px)) => {
+                                                Some(ol + (px - sp) - rect.left())
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                let visual_left = {
+                                    let entry =
+                                        self.tab_anim_left.entry(tab.id).or_insert(rect.left());
+                                    if let Some(dx) = follow_dx {
+                                        *entry = rect.left() + dx;
+                                    } else {
+                                        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+                                        let t = 1.0 - (-22.0f32 * dt).exp();
+                                        *entry += (rect.left() - *entry) * t;
+                                        if (*entry - rect.left()).abs() < 0.5 {
+                                            *entry = rect.left();
+                                        }
+                                    }
+                                    *entry
+                                };
+                                let anim_dx = visual_left - rect.left();
+                                if anim_dx.abs() >= 0.5 {
+                                    tab_animating = true;
+                                }
+                                let draw_rect = rect.translate(egui::vec2(anim_dx, 0.0));
+                                // Paint the dragged tab on its own layer so
+                                // it slides over neighbours while following.
+                                let painter = if follow_dx.is_some() {
+                                    ui.painter().clone().with_layer_id(egui::LayerId::new(
+                                        egui::Order::Foreground,
+                                        egui::Id::new(("tab_drag_follow", tab.id)),
+                                    ))
+                                } else {
+                                    ui.painter().clone()
+                                };
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
                                 let vis = compute_tab_visuals(
@@ -2398,43 +2482,43 @@ impl GlyphApp {
                                     accent,
                                 );
 
-                                ui.painter().rect_filled(rect, 0.0, vis.bg);
+                                painter.rect_filled(draw_rect, 0.0, vis.bg);
 
                                 // Subtle vertical separator on inactive tabs; active tab paints its own frame.
                                 if !active {
-                                    ui.painter().line_segment(
-                                        [rect.right_top(), rect.right_bottom()],
+                                    painter.line_segment(
+                                        [draw_rect.right_top(), draw_rect.right_bottom()],
                                         Stroke::new(1.0_f32, blend_color(border, panel, 0.55)),
                                     );
                                 }
 
                                 if let Some(top_color) = vis.top_accent {
                                     let accent_rect = egui::Rect::from_min_max(
-                                        rect.left_top(),
-                                        egui::pos2(rect.right(), rect.top() + 3.0),
+                                        draw_rect.left_top(),
+                                        egui::pos2(draw_rect.right(), draw_rect.top() + 3.0),
                                     );
-                                    ui.painter().rect_filled(accent_rect, 0.0, top_color);
+                                    painter.rect_filled(accent_rect, 0.0, top_color);
                                 }
                                 if let Some(edge_color) = vis.side_border {
                                     let stroke = Stroke::new(1.0_f32, edge_color);
-                                    ui.painter()
-                                        .line_segment([rect.left_top(), rect.left_bottom()], stroke);
-                                    ui.painter()
-                                        .line_segment([rect.right_top(), rect.right_bottom()], stroke);
+                                    painter
+                                        .line_segment([draw_rect.left_top(), draw_rect.left_bottom()], stroke);
+                                    painter
+                                        .line_segment([draw_rect.right_top(), draw_rect.right_bottom()], stroke);
                                 }
                                 // The tab being dragged gets a stronger
                                 // top accent so the grab is visible.
                                 if drag_tab_idx == Some(i) {
                                     let grab_rect = egui::Rect::from_min_max(
-                                        rect.left_top(),
-                                        egui::pos2(rect.right(), rect.top() + 3.0),
+                                        draw_rect.left_top(),
+                                        egui::pos2(draw_rect.right(), draw_rect.top() + 3.0),
                                     );
-                                    ui.painter().rect_filled(grab_rect, 0.0, accent);
+                                    painter.rect_filled(grab_rect, 0.0, accent);
                                 }
 
                                 // title
-                                ui.painter().text(
-                                    egui::pos2(rect.left() + pad_x, rect.center().y),
+                                painter.text(
+                                    egui::pos2(draw_rect.left() + pad_x, draw_rect.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     short,
                                     font_id,
@@ -2458,23 +2542,25 @@ impl GlyphApp {
                                         "Cerrar pestaña"
                                     });
                                 if show_icons {
+                                    let paint_slot =
+                                        slot_rect.translate(egui::vec2(anim_dx, 0.0));
                                     if icon_resp.hovered() {
                                         let hover_rect = egui::Rect::from_center_size(
-                                            slot_rect.center(),
+                                            paint_slot.center(),
                                             egui::vec2(20.0, 20.0),
                                         );
-                                        ui.painter().rect_filled(
+                                        painter.rect_filled(
                                             hover_rect,
                                             5.0,
                                             hover_overlay(panel, 18),
                                         );
                                     }
                                     let icon_rect = egui::Rect::from_center_size(
-                                        slot_rect.center(),
+                                        paint_slot.center(),
                                         egui::vec2(15.0, 15.0),
                                     );
                                     icons::paint(
-                                        &ui.painter(),
+                                        &painter,
                                         Icon::Close,
                                         icon_rect,
                                         icons_color,
@@ -2652,12 +2738,35 @@ impl GlyphApp {
                         }
                     });
 
+                    // Scrolling the tab strip snaps the FLIP animation to
+                    // the slots (no trailing lag while scrolling), and
+                    // stale per-tab animation entries are pruned.
+                    if (scroll_output.state.offset.x - self.last_tab_scroll_offset).abs() > 0.5 {
+                        for (idx, rect) in tab_rects.iter().enumerate() {
+                            if let Some(tab) = self.tabs.get(idx) {
+                                self.tab_anim_left.insert(tab.id, rect.left());
+                            }
+                        }
+                        tab_state_changed = true;
+                    }
+                    self.last_tab_scroll_offset = scroll_output.state.offset.x;
+                    self.tab_anim_left
+                        .retain(|id, _| self.tabs.iter().any(|t| t.id == *id));
+                    if tab_animating {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+
                     // Drag-to-reorder: grabbing a tab activates it, then
                     // it swaps past every tab whose centre the pointer
                     // has crossed (among the other tabs' current rects).
                     if let Some(started) = drag_started_idx {
                         self.active = started;
                         tab_state_changed = true;
+                        // Anchor the follow-the-pointer painting at the
+                        // grab point and the tab's pre-drag slot.
+                        self.drag_follow_start_pos = drag_pointer_x;
+                        self.drag_follow_origin_left =
+                            tab_rects.get(started).map(|r| r.left());
                     }
                     if let Some(mut drag_idx) = drag_tab_idx {
                         if let Some(pos) = ctx
@@ -2686,6 +2795,12 @@ impl GlyphApp {
                         } else {
                             Some(drag_idx)
                         };
+                        if drag_stopped {
+                            // FLIP entry already tracks the painted spot,
+                            // so the tab now glides into its slot.
+                            self.drag_follow_start_pos = None;
+                            self.drag_follow_origin_left = None;
+                        }
                         if self.drag_tab_idx.is_some() {
                             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
