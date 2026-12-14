@@ -18,12 +18,9 @@ const MUTED: Color32 = Color32::from_rgb(0x8a, 0x93, 0x9e);
 const SUGGESTION: Color32 = Color32::from_rgb(0x5d, 0x64, 0x75);
 const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x6d, 0xff);
 
-/// Height of the custom tab/window bar. On macOS the native traffic lights
-/// live inside it, so it is a little shorter to match the system title bar.
-#[cfg(target_os = "macos")]
+/// Height of the custom tab/window bar. Kept compact to match the macOS
+/// title bar feel across all platforms.
 const TAB_BAR_HEIGHT: f32 = 38.0;
-#[cfg(not(target_os = "macos"))]
-const TAB_BAR_HEIGHT: f32 = 54.0;
 
 /// Horizontal space reserved on macOS for the native close/minimize/zoom
 /// buttons, which AppKit draws over our content view.
@@ -740,6 +737,10 @@ struct Pane {
     last_rows: usize,
     /// Fractional scroll distance (in points) not yet turned into lines.
     scroll_accum: f32,
+    /// Animated cursor position (in cell coordinates) for smooth movement.
+    cursor_anim_col: f32,
+    cursor_anim_row: f32,
+    cursor_anim_initialized: bool,
 }
 
 /// Binary layout tree of panes inside a tab (split panes).
@@ -885,6 +886,9 @@ impl Pane {
             last_cols: cols,
             last_rows: rows,
             scroll_accum: 0.0,
+            cursor_anim_col: 0.0,
+            cursor_anim_row: 0.0,
+            cursor_anim_initialized: false,
         }
     }
     fn push_input(&mut self, text: &str) {
@@ -954,12 +958,15 @@ impl Pane {
             self.suggestion = None;
             return;
         }
+        // Suggest only from commands previously executed in this pane.
+        // This avoids proposing random/system commands the user never ran.
+        // Matching is case-sensitive and prefix-based over the full command line,
+        // so multi-word commands (e.g. "git status") can be suggested too.
         self.suggestion = self
             .history
             .iter()
             .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
-            .map(|h| h[prefix.len()..].to_string())
-            .or_else(|| suggest_command(&self.line));
+            .map(|h| h[prefix.len()..].to_string());
     }
 }
 
@@ -1089,7 +1096,6 @@ impl GlyphApp {
             cwd,
             fallback,
         );
-        init_commands(collect_commands());
         let app = Self {
             tabs: vec![first],
             active: 0,
@@ -2164,12 +2170,15 @@ impl GlyphApp {
                     self.active_pane_mut().line = line;
                     self.active_pane_mut().update_suggestion();
                 }
+                let mut inserted = false;
                 for ch in text_to_send.chars() {
                     if !ch.is_control() {
                         self.active_pane_mut().line.push(ch);
+                        inserted = true;
                     }
                 }
-                if !text_to_send.contains('\r') {
+                // Recompute suggestion when the typed line changed (including backspace).
+                if inserted || text_to_send.contains('\u{7f}') {
                     self.active_pane_mut().update_suggestion();
                 }
             }
@@ -2922,7 +2931,32 @@ impl GlyphApp {
             }
         } else {
             // Local selection (only meaningful when the app isn't eating the mouse)
-            if pane_resp.drag_started() {
+            if pane_resp.double_clicked() {
+                if let Some(pos) = pane_resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos())) {
+                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                    let lines = pane.term.visible_lines_ref();
+                    if let Some((Some(line), _)) = lines.get(cell.row) {
+                        let (start, end) = crate::session::word_range_at(line, cell.col);
+                        if start != end || (start < line.len() && line[start].c != ' ') {
+                            pane.sel_start = Some(CellPos { row: cell.row, col: start });
+                            pane.sel_end = Some(CellPos { row: cell.row, col: end });
+                            if copy_on_select {
+                                let text = selected_text(
+                                    &pane.term,
+                                    CellPos { row: cell.row, col: start },
+                                    CellPos { row: cell.row, col: end },
+                                );
+                                if !text.trim().is_empty() {
+                                    out.copy_text = Some(text);
+                                }
+                            }
+                        } else {
+                            pane.sel_start = None;
+                            pane.sel_end = None;
+                        }
+                    }
+                }
+            } else if pane_resp.drag_started() {
                 if let Some(pos) = pane_resp.interact_pointer_pos() {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     pane.sel_start = Some(cell);
@@ -2953,7 +2987,7 @@ impl GlyphApp {
                     out.copy_text = Some(text);
                 }
             }
-            if pane_resp.clicked() {
+            if pane_resp.clicked() && !pane_resp.double_clicked() {
                 pane.sel_start = None;
                 pane.sel_end = None;
             }
@@ -3067,8 +3101,36 @@ impl GlyphApp {
             {
                 let cursor_col =
                     pane.term.cursor.col.min(cols.saturating_sub(1));
-                let cx = origin.x + cursor_col as f32 * cell_w;
-                let cy = origin.y + pane.term.cursor.row as f32 * cell_h;
+                let target_col = cursor_col as f32;
+                let target_row = pane.term.cursor.row as f32;
+                if !pane.cursor_anim_initialized {
+                    pane.cursor_anim_col = target_col;
+                    pane.cursor_anim_row = target_row;
+                    pane.cursor_anim_initialized = true;
+                } else {
+                    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+                    // Exponential smoothing: smooth but responsive while typing.
+                    let speed = 34.0_f32;
+                    let t = 1.0 - (-speed * dt).exp();
+                    pane.cursor_anim_col += (target_col - pane.cursor_anim_col) * t;
+                    pane.cursor_anim_row += (target_row - pane.cursor_anim_row) * t;
+
+                    // Snap when very close to avoid endless tiny repaints.
+                    if (target_col - pane.cursor_anim_col).abs() < 0.02 {
+                        pane.cursor_anim_col = target_col;
+                    }
+                    if (target_row - pane.cursor_anim_row).abs() < 0.02 {
+                        pane.cursor_anim_row = target_row;
+                    }
+                    let animating = (target_col - pane.cursor_anim_col).abs() >= 0.02
+                        || (target_row - pane.cursor_anim_row).abs() >= 0.02;
+                    if animating {
+                        ui.ctx().request_repaint();
+                    }
+                }
+
+                let cx = origin.x + pane.cursor_anim_col * cell_w;
+                let cy = origin.y + pane.cursor_anim_row * cell_h;
                 let cursor_rect =
                     egui::Rect::from_min_size(egui::pos2(cx, cy), egui::vec2(cell_w, cell_h));
                 let cursor_color = to_color32(theme.cursor);
@@ -4314,97 +4376,7 @@ fn format_dropped_paths(files: &[egui::DroppedFile]) -> Option<String> {
     }
 }
 
-fn collect_commands() -> Vec<String> {
-    let mut commands = vec![
-        "ls",
-        "cd",
-        "pwd",
-        "cat",
-        "echo",
-        "grep",
-        "rg",
-        "find",
-        "git",
-        "cargo",
-        "npm",
-        "node",
-        "python",
-        "python3",
-        "pip",
-        "docker",
-        "ssh",
-        "scp",
-        "rsync",
-        "vim",
-        "nvim",
-        "nano",
-        "htop",
-        "top",
-        "ps",
-        "kill",
-        "mkdir",
-        "rm",
-        "mv",
-        "cp",
-        "chmod",
-        "chown",
-        "tar",
-        "zip",
-        "unzip",
-        "curl",
-        "wget",
-        "make",
-        "cmake",
-        "gcc",
-        "g++",
-        "rustc",
-        "go",
-        "java",
-        "systemctl",
-    ]
-    .into_iter()
-    .map(|s| s.to_string())
-    .collect::<Vec<_>>();
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(':') {
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if !name.starts_with('.') && entry.path().is_file() {
-                        commands.push(name);
-                    }
-                }
-            }
-        }
-    }
-    commands.sort();
-    commands.dedup();
-    commands
-}
 
-fn suggest_command(line: &str) -> Option<String> {
-    let trimmed = line.trim_start();
-    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
-        return None;
-    }
-    let prefix = trimmed;
-    COMMANDS.with(|c| {
-        let commands = c.borrow();
-        commands
-            .iter()
-            .find(|c| c.starts_with(prefix) && c.as_str() != prefix)
-            .cloned()
-            .map(|full| full[prefix.len()..].to_string())
-    })
-}
-
-thread_local! {
-    static COMMANDS: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
-}
-
-fn init_commands(commands: Vec<String>) {
-    COMMANDS.with(|c| *c.borrow_mut() = commands);
-}
 
 fn parse_hex_color(s: &str) -> Option<Color32> {
     let t = s.trim().trim_start_matches('#');
@@ -6026,12 +5998,24 @@ mod tests {
     }
 
     #[test]
-    fn command_suggestion_only_for_non_empty_prefix() {
-        assert_eq!(suggest_command(""), None);
-        assert_eq!(suggest_command("   "), None);
-        init_commands(vec!["git".to_string(), "grep".to_string()]);
-        assert_eq!(suggest_command("gi"), Some("t".to_string()));
-        assert_eq!(suggest_command("git"), None);
+    fn history_suggestion_uses_only_history() {
+        fn suggest_from_history(history: &[&str], line: &str) -> Option<String> {
+            let prefix = line.trim_start();
+            if prefix.is_empty() {
+                return None;
+            }
+            history
+                .iter()
+                .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
+                .map(|h| h[prefix.len()..].to_string())
+        }
+
+        let history = vec!["git status", "git switch main", "cargo test"];
+        assert_eq!(suggest_from_history(&history, "gi"), Some("t status".to_string()));
+        assert_eq!(suggest_from_history(&history, "git s"), Some("tatus".to_string()));
+        assert_eq!(suggest_from_history(&history, "cargo t"), Some("est".to_string()));
+        assert_eq!(suggest_from_history(&history, "docker"), None); // never executed
+        assert_eq!(suggest_from_history(&history, ""), None);
     }
 
     #[test]
