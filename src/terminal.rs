@@ -279,6 +279,14 @@ fn ansi_color(idx: u8) -> Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub c: char,
+    /// Zero-width mark attached to `c` (combining diacritic, variation
+    /// selector, ZWJ...). `None` for ordinary cells. Only one mark is
+    /// kept; further marks on the same base are dropped.
+    pub combining: Option<char>,
+    /// Printed while inside an OSC 133 prompt zone (between the A and B
+    /// marks). Lets line selection exclude the prompt exactly instead
+    /// of guessing where the command starts.
+    pub prompt: bool,
     pub fg: Color,
     pub bg: Color,
     pub bold: bool,
@@ -295,6 +303,8 @@ impl Default for Cell {
     fn default() -> Self {
         Self {
             c: ' ',
+            combining: None,
+            prompt: false,
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             bold: false,
@@ -310,6 +320,16 @@ impl Default for Cell {
 }
 
 impl Cell {
+    /// Append this cell's base character plus its combining mark, if any.
+    /// Used for rendering (so the backing font can position the mark) and
+    /// for copying text (so decomposed sequences survive a round trip).
+    pub fn push_text(&self, out: &mut String) {
+        out.push(self.c);
+        if let Some(mark) = self.combining {
+            out.push(mark);
+        }
+    }
+
     pub fn effective_fg(&self) -> Color {
         let mut fg = if self.inverse { self.bg } else { self.fg };
         if self.dim {
@@ -363,6 +383,7 @@ struct SavedCursor {
     strikethrough: bool,
     inverse: bool,
     dec_graphics: bool,
+    in_prompt: bool,
 }
 
 pub struct Terminal {
@@ -412,6 +433,9 @@ pub struct Terminal {
     wrap_pending: bool,
     last_char: Option<char>,
     dec_graphics: bool,
+    /// Inside an OSC 133 prompt zone (A .. B). Cells printed meanwhile
+    /// get `prompt = true`.
+    in_prompt: bool,
     /// Scrollback view offset (0 = live view).
     pub scroll_offset: usize,
     pub dirty: bool,
@@ -476,6 +500,7 @@ impl Terminal {
             wrap_pending: false,
             last_char: None,
             dec_graphics: false,
+            in_prompt: false,
             scroll_offset: 0,
             dirty: true,
             responses: Vec::new(),
@@ -563,6 +588,8 @@ impl Terminal {
     fn blank_cell(&self) -> Cell {
         Cell {
             c: ' ',
+            combining: None,
+            prompt: false,
             fg: self.default_fg,
             bg: self.default_bg,
             bold: false,
@@ -579,6 +606,8 @@ impl Terminal {
     fn erase_cell(&self) -> Cell {
         Cell {
             c: ' ',
+            combining: None,
+            prompt: false,
             fg: self.default_fg,
             bg: self.bg, // BCE: use current bg
             bold: false,
@@ -667,6 +696,8 @@ impl Terminal {
     fn current_cell(&self, c: char, width: u8) -> Cell {
         Cell {
             c,
+            combining: None,
+            prompt: self.in_prompt,
             fg: self.fg,
             bg: self.bg,
             bold: self.bold,
@@ -782,10 +813,40 @@ impl Terminal {
         }
     }
 
+    /// Attach a zero-width mark (combining diacritic, variation selector,
+    /// ZWJ...) to the cell just written, instead of dropping it. Without
+    /// this, decomposed text renders without its accents and copied text
+    /// loses them. Marks at line start, on blanks/spacers, or a second
+    /// mark on the same base are dropped, as before.
+    fn attach_zero_width(&mut self, mark: char) {
+        let row = self.cursor.row.min(self.rows.saturating_sub(1));
+        let mut col = if self.wrap_pending {
+            self.cursor.col.min(self.cols.saturating_sub(1))
+        } else if self.cursor.col > 0 {
+            self.cursor.col - 1
+        } else {
+            return;
+        };
+        // After a wide character the cell before the cursor is its spacer;
+        // the mark belongs on the wide lead cell one step further left.
+        if self.screen[row][col].width == 0 && col > 0 {
+            col -= 1;
+        }
+        let prev = &mut self.screen[row][col];
+        if prev.width == 0 || prev.c == ' ' || prev.combining.is_some() {
+            return;
+        }
+        prev.combining = Some(mark);
+    }
+
     fn put_char(&mut self, raw_c: char) {
         let c = self.map_dec_graphics(raw_c);
         let w = match c.width() {
-            Some(0) | None => return, // combining marks / variation selectors / format chars
+            Some(0) => {
+                self.attach_zero_width(c);
+                return;
+            }
+            None => return, // control characters never reach print()
             Some(w) => w.min(2),
         };
         self.last_char = Some(c);
@@ -991,6 +1052,7 @@ impl Terminal {
             strikethrough: self.strikethrough,
             inverse: self.inverse,
             dec_graphics: self.dec_graphics,
+            in_prompt: self.in_prompt,
         }
     }
 
@@ -1006,6 +1068,7 @@ impl Terminal {
         self.strikethrough = s.strikethrough;
         self.inverse = s.inverse;
         self.dec_graphics = s.dec_graphics;
+        self.in_prompt = s.in_prompt;
         self.wrap_pending = false;
     }
 
@@ -1045,6 +1108,9 @@ impl Terminal {
             self.scroll_top = 0;
             self.scroll_bottom = self.rows.saturating_sub(1);
             self.wrap_pending = false;
+            // Alt-screen output is not a shell prompt, whatever zone the
+            // shell was in when the TUI started.
+            self.in_prompt = false;
             self.scroll_offset = 0;
         }
     }
@@ -1230,6 +1296,17 @@ impl<'a> Perform for Performer<'a> {
                     let b = (c.b as u16) * 0x0101;
                     let resp = format!("\x1b]11;rgb:{r:04x}/{g:04x}/{b:04x}{term_seq}");
                     self.t.responses.push(resp.into_bytes());
+                }
+            }
+            b"133" => {
+                // OSC 133 semantic prompt zones (FinalTerm): A = prompt
+                // start, B = prompt end / command start, C = output
+                // start, D = command finished. Any extra params
+                // (aid=..., cl=m) are ignored.
+                match params.get(1).copied() {
+                    Some(b"A") => self.t.in_prompt = true,
+                    Some(b"B") | Some(b"C") | Some(b"D") => self.t.in_prompt = false,
+                    _ => {}
                 }
             }
             b"52" => {
@@ -2456,5 +2533,58 @@ mod tests {
             row7.starts_with("Setting up pkg24"),
             "latest Setting up line should sit right above the bar, got: {row7:?}"
         );
+    }
+
+    #[test]
+    fn combining_mark_attaches_to_previous_cell() {
+        // Decomposed sequence "e + combining acute + x": the mark must
+        // ride along on the 'e' cell instead of being dropped, and the
+        // following character must stay in the next cell.
+        let mut t = Terminal::new(10, 3);
+        t.advance_bytes("e\u{301}x".as_bytes());
+        let lines = t.visible_lines();
+        let row = &lines[0].0;
+        assert_eq!(row[0].c, 'e');
+        assert_eq!(row[0].combining, Some('\u{301}'));
+        assert_eq!(row[1].c, 'x');
+        assert_eq!(row[1].combining, None);
+        let mut text = String::new();
+        row[0].push_text(&mut text);
+        assert_eq!(text, "e\u{301}");
+
+        // A mark with nothing before it (line start) is dropped, not
+        // attached to a blank or panicking on column 0.
+        let mut t2 = Terminal::new(10, 3);
+        t2.advance_bytes("\u{301}z".as_bytes());
+        let lines2 = t2.visible_lines();
+        let row2 = &lines2[0].0;
+        assert_eq!(row2[0].c, 'z');
+        assert_eq!(row2[0].combining, None);
+
+        // Variation selector after an emoji symbol is kept on its cell.
+        let mut t3 = Terminal::new(10, 3);
+        t3.advance_bytes("\u{2764}\u{FE0F}!".as_bytes());
+        let lines3 = t3.visible_lines();
+        let row3 = &lines3[0].0;
+        assert_eq!(row3[0].c, '\u{2764}');
+        assert_eq!(row3[0].combining, Some('\u{FE0F}'));
+    }
+
+    #[test]
+    fn osc133_marks_prompt_cells() {
+        // A .. B zone: prompt chars are flagged, typed command is not.
+        let mut t = Terminal::new(40, 3);
+        t.advance_bytes("\x1b]133;A\x07mario@host $ \x1b]133;B\x07ls -la".as_bytes());
+        let lines = t.visible_lines();
+        let row = &lines[0].0;
+        let text: String = row.iter().take(13).map(|c| c.c).collect();
+        assert_eq!(text, "mario@host $ ");
+        assert!(row[..13].iter().all(|c| c.prompt), "prompt cells flagged");
+        assert_eq!(row[13].c, 'l');
+        assert!(!row[13].prompt, "command cells not flagged");
+        // C (output start) also leaves the prompt zone.
+        t.advance_bytes(b"\x1b]133;C\x07out");
+        let lines = t.visible_lines();
+        assert!(!lines[0].0[14].prompt);
     }
 }

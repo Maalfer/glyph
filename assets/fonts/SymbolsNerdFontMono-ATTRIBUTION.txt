@@ -1,0 +1,37 @@
+SymbolsNerdFontMono-Regular.ttf.gz
+==================================
+
+Vendored from Nerd Fonts (https://github.com/ryanoasis/nerd-fonts),
+patched-fonts/NerdFontsSymbolsOnly/SymbolsNerdFontMono-Regular.ttf
+(SHA256 fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749),
+subsetted to the BMP (U+E000-F8FF Private Use Area plus U+2000-2FFF) and
+gzipped with scripts/subset-bundled-fonts.py; the Material Design set in
+the Supplementary Private Use Area (U+F0000+) is not bundled and is left
+to a system-installed Nerd Font when present. Retained glyphs keep their
+original outlines unchanged.
+
+Bundled so that Private Use Area icons emitted by TUIs (powerline
+separators, file/tool icons, Font Awesome glyphs...) render instead of
+tofu boxes, even when the user has no Nerd Font installed. See
+SymbolsNerdFontMono-LICENSE.txt in this directory for the Nerd Fonts
+licensing statement (patched fonts: SIL Open Font License 1.1;
+Nerd Fonts' own source code: MIT).
+
+Icon sets in the upstream font, with upstream projects and licenses
+(from the Nerd Fonts "Symbols Only" documentation). The bundled subset
+keeps the BMP sets; MaterialDesign (SMP) is excluded from the bundle:
+
+  Codicons               https://github.com/microsoft/vscode-codicons        CC BY 4.0
+  Devicons               https://github.com/devicons/devicon                MIT
+  extraglyphs            https://github.com/source-foundry/Hack             MIT
+  Font Awesome           https://github.com/FortAwesome/Font-Awesome        CC BY 4.0
+  Font Awesome Extension https://github.com/AndreLZGava/font-awesome-extension  MIT
+  Font Logos             https://github.com/lukas-w/font-logos              unlicensed
+  MaterialDesign         https://github.com/Templarian/MaterialDesign-Font  Apache 2.0
+  Octicons               https://github.com/primer/octicons                 MIT
+  Seti and original      https://github.com/jesseweed/seti-ui               MIT
+  Pomicons               https://github.com/gabrielelana/pomicons           OFL 1.1 RFN
+  Powerline Extra        https://github.com/ryanoasis/powerline-extra-symbols  MIT
+  Powerline Symbols      https://github.com/powerline/powerline             MIT
+  Power Symbols IEC      https://github.com/jloughry/Unicode                MIT
+  Weather Icons          https://github.com/erikflowers/weather-icons       OFL 1.1

@@ -8,7 +8,6 @@ use eframe::egui::{
     TextEdit,
 };
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 const PANEL: Color32 = Color32::from_rgb(0x12, 0x14, 0x1c);
 const PANEL_2: Color32 = Color32::from_rgb(0x18, 0x1b, 0x24);
@@ -354,6 +353,10 @@ GLYPH_C_BRANCH=$'%{\e[@C_BRANCH@m%}'
 GLYPH_C_OK=$'%{\e[@C_OK@m%}'
 GLYPH_C_ERR=$'%{\e[@C_ERR@m%}'
 GLYPH_R=$'%{\e[0m%}'
+# OSC 133 semantic prompt marks (A = prompt start, B = prompt end /
+# command start) so the terminal can tell prompt from typed command.
+GLYPH_OSC_A=$'%{\e]133;A\a%}'
+GLYPH_OSC_B=$'%{\e]133;B\a%}'
 
 GLYPH_EXIT=0
 GLYPH_FIRST=1
@@ -401,6 +404,7 @@ glyph_arrow_box() {
   else
     print -rn -- "${GLYPH_C_ERR}╰─✘ ${GLYPH_C_ERR}❯${GLYPH_R} "
   fi
+  print -rn -- "${GLYPH_OSC_B}"
 }
 
 glyph_arrow_plain() {
@@ -409,6 +413,7 @@ glyph_arrow_plain() {
   else
     print -rn -- "${GLYPH_C_ERR}❯${GLYPH_R} "
   fi
+  print -rn -- "${GLYPH_OSC_B}"
 }
 
 glyph_arrow_icon() {
@@ -425,11 +430,12 @@ glyph_arrow_block() {
   else
     print -rn -- "${GLYPH_C_MUTED}└─[${GLYPH_C_ERR}✘${GLYPH_C_MUTED}]${GLYPH_R} "
   fi
+  print -rn -- "${GLYPH_OSC_B}"
 }
 "##;
 
 const ZSH_GLYPH: &str = r##"glyph_prompt_build() {
-  print -rn -- "${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_git)"
+  print -rn -- "${GLYPH_OSC_A}${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_git)"
 }
 
 PROMPT='$(glyph_prompt_build)
@@ -438,7 +444,7 @@ RPROMPT=""
 "##;
 
 const ZSH_MINIMAL: &str = r##"glyph_prompt_build() {
-  print -rn -- "$(glyph_seg_dir) $(glyph_arrow_plain)"
+  print -rn -- "${GLYPH_OSC_A}$(glyph_seg_dir) $(glyph_arrow_plain)"
 }
 
 PROMPT='$(glyph_prompt_build)'
@@ -446,7 +452,7 @@ RPROMPT=""
 "##;
 
 const ZSH_FLECHA: &str = r##"glyph_prompt_build() {
-  print -rn -- "$(glyph_arrow_icon)$(glyph_seg_dir)$(glyph_seg_git) "
+  print -rn -- "${GLYPH_OSC_A}$(glyph_arrow_icon)$(glyph_seg_dir)$(glyph_seg_git) ${GLYPH_OSC_B}"
 }
 
 PROMPT='$(glyph_prompt_build)'
@@ -454,7 +460,7 @@ RPROMPT=""
 "##;
 
 const ZSH_PRO: &str = r##"glyph_prompt_build() {
-  print -rn -- "${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_branch)"
+  print -rn -- "${GLYPH_OSC_A}${GLYPH_C_MUTED}╭─  $(glyph_seg_user)  $(glyph_seg_dir)$(glyph_seg_branch)"
 }
 
 PROMPT='$(glyph_prompt_build)
@@ -472,7 +478,7 @@ const ZSH_BLOQUE: &str = r##"glyph_seg_git_block() {
 }
 
 glyph_prompt_build() {
-  print -rn -- "${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}%n@%m${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}%~${GLYPH_R}$(glyph_seg_git_block)"
+  print -rn -- "${GLYPH_OSC_A}${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}%n@%m${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}%~${GLYPH_R}$(glyph_seg_git_block)"
 }
 
 PROMPT='$(glyph_prompt_build)
@@ -539,8 +545,8 @@ const BASH_GLYPH: &str = r##"_glyph_build() {
     git_segment=$(printf '%s git:(%s%s%s%s)' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
   fi
   arrow=$(_glyph_box_arrow "$status")
-  PS1="${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment}
-${arrow}"
+  PS1="\[\e]133;A\a\]${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment}
+${arrow}\[\e]133;B\a\]"
 }
 
 PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
@@ -549,7 +555,7 @@ PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 const BASH_MINIMAL: &str = r##"_glyph_build() {
   local status=$? arrow
   arrow=$(_glyph_plain_arrow "$status")
-  PS1="${GLYPH_C_DIR}\w${GLYPH_C_RESET} ${arrow}"
+  PS1="\[\e]133;A\a\]${GLYPH_C_DIR}\w${GLYPH_C_RESET} ${arrow}\[\e]133;B\a\]"
 }
 
 PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
@@ -563,7 +569,7 @@ const BASH_FLECHA: &str = r##"_glyph_build() {
     git_segment=$(printf '%s git:(%s%s%s%s)' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
   fi
   arrow=$(_glyph_icon_arrow "$status")
-  PS1="${arrow}${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment} "
+  PS1="\[\e]133;A\a\]${arrow}${GLYPH_C_DIR}\w${GLYPH_C_RESET}${git_segment} \[\e]133;B\a\]"
 }
 
 PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
@@ -577,8 +583,8 @@ const BASH_PRO: &str = r##"_glyph_build() {
     on_segment=$(printf '%s  on %s%s%s%s' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
   fi
   arrow=$(_glyph_box_arrow "$status")
-  PS1="${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  in ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${on_segment}
-${arrow}"
+  PS1="\[\e]133;A\a\]${GLYPH_C_MUTED}╭─  ${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}  in ${GLYPH_C_DIR}\w${GLYPH_C_RESET}${on_segment}
+${arrow}\[\e]133;B\a\]"
 }
 
 PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
@@ -592,8 +598,8 @@ const BASH_BLOQUE: &str = r##"_glyph_build() {
     block_segment=$(printf '%s─[%s%s%s%s]' "$GLYPH_C_MUTED" "$GLYPH_C_BRANCH" "$branch" "$dirty" "$GLYPH_C_RESET")
   fi
   arrow=$(_glyph_block_arrow "$status")
-  PS1="${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}\w${GLYPH_C_RESET}${GLYPH_C_MUTED}]${block_segment}
-${arrow}"
+  PS1="\[\e]133;A\a\]${GLYPH_C_MUTED}┌─[${GLYPH_C_USER}\u@\h${GLYPH_C_RESET}${GLYPH_C_MUTED}]─[${GLYPH_C_DIR}\w${GLYPH_C_RESET}${GLYPH_C_MUTED}]${block_segment}
+${arrow}\[\e]133;B\a\]"
 }
 
 PROMPT_COMMAND="_glyph_build${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
@@ -741,6 +747,25 @@ struct Pane {
     cursor_anim_col: f32,
     cursor_anim_row: f32,
     cursor_anim_initialized: bool,
+    /// Next cursor move should glide even if it is a single step. Set
+    /// when the user types/pastes (text echo advancing the cursor feels
+    /// best animated); cleared on navigation keys and once the animated
+    /// cursor settles on its target. Plain cursor movement (arrows in a
+    /// TUI input field) leaves it false so the bar snaps exactly onto
+    /// the character instead of trailing between letters.
+    cursor_smooth_next: bool,
+    /// Animated selection highlight endpoints ((row, col) in cell units),
+    /// eased toward `sel_start`/`sel_end` each frame — the same smoothing
+    /// as the cursor. Seeded at the click cell on double/triple-click so
+    /// the highlight grows outward to the word/line; snapped to the real
+    /// selection while dragging. Display-only: copy/drag logic always
+    /// uses the exact `sel_start`/`sel_end`.
+    sel_anim_start: Option<(f32, f32)>,
+    sel_anim_end: Option<(f32, f32)>,
+    /// After ↑/↓ history navigation (forwarded to the shell), resync the
+    /// local `line` mirror from the terminal screen on the next render,
+    /// once the shell has redrawn the recalled command.
+    sync_line_from_screen: bool,
 }
 
 /// Binary layout tree of panes inside a tab (split panes).
@@ -889,6 +914,10 @@ impl Pane {
             cursor_anim_col: 0.0,
             cursor_anim_row: 0.0,
             cursor_anim_initialized: false,
+            cursor_smooth_next: false,
+            sel_anim_start: None,
+            sel_anim_end: None,
+            sync_line_from_screen: false,
         }
     }
     fn push_input(&mut self, text: &str) {
@@ -919,33 +948,6 @@ impl Pane {
             self.line.push_str(&s);
             self.update_suggestion();
         }
-    }
-
-    fn accept_history(&mut self, up: bool) -> bool {
-        if self.sensitive_input || self.history.is_empty() {
-            return false;
-        }
-        if up {
-            let current = self.line.trim_start().to_string();
-            let idx = self
-                .history
-                .iter()
-                .position(|h| h == &current)
-                .map(|i| (i + 1).min(self.history.len() - 1))
-                .unwrap_or(0);
-            self.line = self.history[idx].clone();
-        } else {
-            let current = self.line.trim_start().to_string();
-            if let Some(idx) = self.history.iter().position(|h| h == &current) {
-                if idx + 1 >= self.history.len() {
-                    self.line.clear();
-                } else {
-                    self.line = self.history[idx + 1].clone();
-                }
-            }
-        }
-        self.update_suggestion();
-        true
     }
 
     fn update_suggestion(&mut self) {
@@ -1037,8 +1039,17 @@ pub struct GlyphApp {
     status_message: Option<(String, std::time::Instant)>,
     rename_open: bool,
     rename_text: String,
-    color_open: bool,
+    /// One-shot flag: select all the rename text the first frame the modal
+    /// is shown after opening it (consumed when applied, never re-applied).
+    rename_select_all: bool,
+    /// Pending tab color edited inside the rename modal; only applied to
+    /// the tab on "Guardar" (discarded on Cancel/close/backdrop_Escape).
+    pending_tab_color: Option<Color32>,
     split_open: bool,
+    /// Set when the last tab/pane is closed: the window itself should
+    /// close (like Terminal.app ⌘W on the last tab). Processed at the
+    /// top of `update`, where a viewport command can be sent.
+    exit_requested: bool,
     custom_color: String,
     last_viewport_title: String,
     dragging_window: bool,
@@ -1115,8 +1126,10 @@ impl GlyphApp {
             status_message: None,
             rename_open: false,
             rename_text: String::new(),
-            color_open: false,
+            rename_select_all: false,
+            pending_tab_color: None,
             split_open: false,
+            exit_requested: false,
             custom_color: String::new(),
             last_viewport_title: String::new(),
             dragging_window: false,
@@ -1478,6 +1491,8 @@ impl GlyphApp {
 
     fn close_tab(&mut self) {
         if self.tabs.len() == 1 {
+            // Closing the last tab closes the window (handled in update).
+            self.exit_requested = true;
             return;
         }
         self.tabs.remove(self.active);
@@ -1590,14 +1605,33 @@ impl GlyphApp {
         true
     }
 
+    /// Open the unified tab-edit modal (name + color) for `tab_index`.
+    /// The modal operates on `self.active`, so activate the tab first;
+    /// this also covers the context-menu/double-click case on an inactive
+    /// tab. Seeds the name text (preselected on first frame via
+    /// `rename_select_all`) and the pending color from the tab's current
+    /// color so Cancel/backdrop/Escape can discard both edits.
+    fn open_tab_edit_modal(&mut self, tab_index: usize) {
+        if tab_index >= self.tabs.len() {
+            return;
+        }
+        self.active = tab_index;
+        self.rename_text = self.tabs[tab_index].display_title();
+        self.pending_tab_color = self.tabs[tab_index].color;
+        self.custom_color = match self.tabs[tab_index].color {
+            Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+            None => "#7c6dff".to_string(),
+        };
+        self.rename_select_all = true;
+        self.rename_open = true;
+    }
+
     fn handle_escapes(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.key_pressed(Key::Escape)) {
             return;
         }
         if self.rename_open {
             self.rename_open = false;
-        } else if self.color_open {
-            self.color_open = false;
         } else if self.split_open {
             self.split_open = false;
         } else if self.show_settings {
@@ -1711,7 +1745,7 @@ impl GlyphApp {
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         let input = ctx.input(|i| i.clone());
-        if self.show_settings || self.rename_open || self.color_open || self.split_open {
+        if self.show_settings || self.rename_open || self.split_open {
             return;
         }
         let shortcuts = self.shortcuts.clone();
@@ -1748,8 +1782,8 @@ impl GlyphApp {
             }
         }
         if shortcuts.pressed(Action::RenameTab, &input) {
-            self.rename_open = true;
-            self.rename_text = self.active_tab().display_title();
+            let active = self.active;
+            self.open_tab_edit_modal(active);
         }
         for action in [
             Action::ResizeLeft,
@@ -1881,6 +1915,52 @@ impl GlyphApp {
         matches!((pane.sel_start, pane.sel_end), (Some(s), Some(e)) if s != e)
     }
 
+    /// Delete the active pane's selection from the shell's input line by
+    /// sending the equivalent editing keystrokes to the PTY (move to the
+    /// selection end, then backspace over it). Returns true when the key
+    /// was consumed. Only single-line selections on the live cursor line
+    /// qualify — selections in scrollback output or multi-line drags
+    /// fall through to normal key handling, since there is no shell
+    /// buffer behind them to edit. The range is clamped to the line's
+    /// content (prompt and trailing padding excluded) so the backspaces
+    /// can never eat characters before the selection.
+    fn delete_active_selection(&mut self) -> bool {
+        let payload: Option<String> = {
+            let pane = self.active_pane_mut();
+            let (Some(ss), Some(se)) = (pane.sel_start, pane.sel_end) else {
+                return false;
+            };
+            if pane.term.alt_screen.is_some()
+                || pane.term.scroll_offset > 0
+                || pane.term.mouse_mode != MouseMode::None
+            {
+                return false;
+            }
+            let (s, e) = normalize_selection(ss, se);
+            if s.row != e.row || pane.term.cursor.row != s.row {
+                return false;
+            }
+            let line = &pane.term.screen[s.row];
+            selection_deletion_payload(
+                line,
+                pane.term.cursor.col,
+                s.col,
+                e.col,
+                pane.term.application_cursor,
+            )
+        };
+        let Some(payload) = payload else {
+            return false;
+        };
+        let pane = self.active_pane_mut();
+        pane.sel_start = None;
+        pane.sel_end = None;
+        pane.sel_anim_start = None;
+        pane.sel_anim_end = None;
+        self.send_text(&payload);
+        true
+    }
+
     fn send_text(&mut self, text: &str) {
         let pane_id = self.tabs[self.active].active_pane_id;
         self.send_text_to_pane(pane_id, text);
@@ -1917,7 +1997,7 @@ impl GlyphApp {
             return;
         }
         // Drops are ignored while a modal owns the window, like keyboard input.
-        if self.show_settings || self.rename_open || self.color_open || self.split_open {
+        if self.show_settings || self.rename_open || self.split_open {
             return;
         }
         let Some(payload) = format_dropped_paths(&dropped) else {
@@ -1948,7 +2028,7 @@ impl GlyphApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.show_settings || self.rename_open || self.color_open || self.split_open {
+        if self.show_settings || self.rename_open || self.split_open {
             return;
         }
 
@@ -1969,6 +2049,8 @@ impl GlyphApp {
                     if t.len() == 1 && t.as_bytes()[0] < 0x20 {
                         continue;
                     }
+                    // Typing: let the cursor glide as the echo advances it.
+                    self.active_pane_mut().cursor_smooth_next = true;
                     if self.active_pane().term.bracketed_paste && t.contains('\n') {
                         self.send_text(&t);
                     } else {
@@ -2012,6 +2094,25 @@ impl GlyphApp {
                     if self.is_app_shortcut(key, modifiers) {
                         continue;
                     }
+                    // Navigation keys snap the cursor exactly onto its
+                    // cell (no trailing glide between letters); editing
+                    // keys keep the glide. Last event in a batch wins.
+                    match key {
+                        Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::Home
+                        | Key::End
+                        | Key::PageUp
+                        | Key::PageDown => {
+                            self.active_pane_mut().cursor_smooth_next = false;
+                        }
+                        Key::Backspace | Key::Delete => {
+                            self.active_pane_mut().cursor_smooth_next = true;
+                        }
+                        _ => {}
+                    }
                     // Quick tab switching by number: Cmd+1..9 on macOS (leaving
                     // Option+1..9 free for |, @, # on European layouts), Alt+1..9 elsewhere.
                     if !repeat {
@@ -2030,25 +2131,29 @@ impl GlyphApp {
                             continue;
                         }
                     }
-                    if key == Key::ArrowUp
-                        && !in_alt_screen
-                        && !modifiers.ctrl
-                        && !modifiers.alt
-                        && self.active_pane().line.trim().is_empty()
-                    {
-                        if self.active_pane_mut().accept_history(true) {
-                            continue;
-                        }
+                    // History navigation belongs to the shell (zsh/bash/
+                    // fish all navigate their real history, including
+                    // commands from previous sessions): always forward
+                    // ↑/↓, never intercept. (The previous local-history
+                    // interception swallowed the first ↑ invisibly, so
+                    // navigation only started on the next press.) Just
+                    // drop the ghost suggestion now and resync the local
+                    // line mirror from the screen once the shell redraws.
+                    if (key == Key::ArrowUp || key == Key::ArrowDown) && !in_alt_screen {
+                        let pane = self.active_pane_mut();
+                        pane.suggestion = None;
+                        pane.sync_line_from_screen = true;
                     }
-                    if key == Key::ArrowDown
-                        && !in_alt_screen
+                    // Delete/Backspace with an active selection on the
+                    // input line deletes the selection itself (like in
+                    // an editor) instead of a single character.
+                    if (key == Key::Delete || key == Key::Backspace)
                         && !modifiers.ctrl
                         && !modifiers.alt
-                        && self.active_pane().line.trim().is_empty()
+                        && !modifiers.command
+                        && self.delete_active_selection()
                     {
-                        if self.active_pane_mut().accept_history(false) {
-                            continue;
-                        }
+                        continue;
                     }
                     let is_ctrl_combo = modifiers.ctrl && !modifiers.alt;
                     let is_alt_combo = modifiers.alt;
@@ -2131,6 +2236,7 @@ impl GlyphApp {
                 let pane = self.active_pane_mut();
                 pane.sel_start = None;
                 pane.sel_end = None;
+                pane.cursor_smooth_next = true;
                 self.send_text(&text);
             }
         }
@@ -2204,7 +2310,6 @@ impl GlyphApp {
                     let mut switch_to: Option<usize> = None;
                     let mut close_idx: Option<usize> = None;
                     let mut rename_idx: Option<usize> = None;
-                    let mut color_idx: Option<usize> = None;
                     let mut uncolor_idx: Option<usize> = None;
                     let mut menu_split_cols = false;
                     let mut menu_split_rows = false;
@@ -2317,7 +2422,11 @@ impl GlyphApp {
                                 let icon_id = ui.id().with(("tab_action", i, "close"));
                                 let icon_resp = ui
                                     .interact(slot_rect, icon_id, egui::Sense::CLICK)
-                                    .on_hover_text("Cerrar pestaña");
+                                    .on_hover_text(if self.tabs.len() == 1 {
+                                        "Cerrar terminal"
+                                    } else {
+                                        "Cerrar pestaña"
+                                    });
                                 if show_icons {
                                     if icon_resp.hovered() {
                                         let hover_rect = egui::Rect::from_center_size(
@@ -2348,7 +2457,6 @@ impl GlyphApp {
 
                                 // Right-click context menu on tab
                                 let mut menu_rename = false;
-                                let mut menu_color = false;
                                 let mut menu_uncolor = false;
                                 let mut menu_close = false;
                                 tab_resp.context_menu(|ui| {
@@ -2366,14 +2474,12 @@ impl GlyphApp {
                                         menu_split_rows = true;
                                         ui.close_menu();
                                     }
-                                    ui.separator();
-                                    if ui.button("Cambiar color").clicked() {
-                                        menu_color = true;
-                                        ui.close_menu();
-                                    }
-                                    if tab.color.is_some() && ui.button("Quitar color").clicked() {
-                                        menu_uncolor = true;
-                                        ui.close_menu();
+                                    if tab.color.is_some() {
+                                        ui.separator();
+                                        if ui.button("Quitar color").clicked() {
+                                            menu_uncolor = true;
+                                            ui.close_menu();
+                                        }
                                     }
                                     ui.separator();
                                     if ui.button("Cerrar pestaña").clicked() {
@@ -2383,9 +2489,6 @@ impl GlyphApp {
                                 });
                                 if menu_rename {
                                     rename_idx = Some(i);
-                                }
-                                if menu_color {
-                                    color_idx = Some(i);
                                 }
                                 if menu_uncolor {
                                     uncolor_idx = Some(i);
@@ -2401,7 +2504,12 @@ impl GlyphApp {
                                 }
 
                                 if !icon_clicked {
-                                    if tab_resp.double_clicked_by(egui::PointerButton::Primary) {
+                                    // Triple-click also opens the editor:
+                                    // repeated clicking on a tab means the
+                                    // user is trying to double-click it.
+                                    if tab_resp.double_clicked_by(egui::PointerButton::Primary)
+                                        || tab_resp.triple_clicked_by(egui::PointerButton::Primary)
+                                    {
                                         rename_idx = Some(i);
                                     } else if tab_resp.clicked_by(egui::PointerButton::Primary) {
                                         switch_to = Some(i);
@@ -2532,19 +2640,8 @@ impl GlyphApp {
                         self.set_status("Color de pestaña quitado".to_string());
                         tab_state_changed = true;
                     }
-                    if let Some(i) = color_idx {
-                        self.active = i;
-                        self.color_open = true;
-                        self.custom_color = match self.tabs[i].color {
-                            Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
-                            None => "#7c6dff".to_string(),
-                        };
-                        tab_state_changed = true;
-                    }
                     if let Some(i) = rename_idx {
-                        self.active = i;
-                        self.rename_open = true;
-                        self.rename_text = self.tabs[i].display_title();
+                        self.open_tab_edit_modal(i);
                         tab_state_changed = true;
                     }
                     if tab_state_changed {
@@ -2705,7 +2802,7 @@ impl GlyphApp {
                 // archivo (o varios) del sistema operativo sobrevuela la
                 // terminal; la inserción real la hace handle_file_drop.
                 let overlays_open =
-                    self.show_settings || self.rename_open || self.color_open || self.split_open;
+                    self.show_settings || self.rename_open || self.split_open;
                 let hovered_files: Vec<egui::HoveredFile> =
                     ui.input(|i| i.raw.hovered_files.clone());
                 if !hovered_files.is_empty() && !overlays_open {
@@ -2779,7 +2876,7 @@ impl GlyphApp {
         let mut out = PaneOut::default();
         let is_active = self.tabs[tab_index].active_pane_id == pane_id;
         let multiple_panes = self.tabs[tab_index].panes.len() > 1;
-        let overlays_open = self.show_settings || self.rename_open || self.color_open || self.split_open;
+        let overlays_open = self.show_settings || self.rename_open || self.split_open;
         let copy_on_select = self.copy_on_select;
         let cursor_style = self.cursor_style.clone();
         let window_focused = ui.ctx().input(|i| i.focused);
@@ -2931,15 +3028,28 @@ impl GlyphApp {
             }
         } else {
             // Local selection (only meaningful when the app isn't eating the mouse)
-            if pane_resp.double_clicked() {
+            // Double-click selects a word; triple-click selects the whole
+            // line content excluding the prompt (like editors, but the
+            // prompt is not part of the command worth copying).
+            if pane_resp.double_clicked() || pane_resp.triple_clicked() {
                 if let Some(pos) = pane_resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos())) {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     let lines = pane.term.visible_lines_ref();
                     if let Some((Some(line), _)) = lines.get(cell.row) {
-                        let (start, end) = crate::session::word_range_at(line, cell.col);
+                        let (start, end) = if pane_resp.triple_clicked() {
+                            crate::session::line_content_range(line)
+                        } else {
+                            crate::session::word_range_at(line, cell.col)
+                        };
                         if start != end || (start < line.len() && line[start].c != ' ') {
                             pane.sel_start = Some(CellPos { row: cell.row, col: start });
                             pane.sel_end = Some(CellPos { row: cell.row, col: end });
+                            // Seed the highlight animation at the clicked
+                            // cell so it grows outward to the full range.
+                            pane.sel_anim_start =
+                                Some((cell.row as f32, cell.col as f32));
+                            pane.sel_anim_end =
+                                Some((cell.row as f32, cell.col as f32));
                             if copy_on_select {
                                 let text = selected_text(
                                     &pane.term,
@@ -2961,12 +3071,20 @@ impl GlyphApp {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     pane.sel_start = Some(cell);
                     pane.sel_end = Some(cell);
+                    // Dragging snaps the highlight to the real selection
+                    // (no lag); animation is for click selection only.
+                    pane.sel_anim_start = Some((cell.row as f32, cell.col as f32));
+                    pane.sel_anim_end = Some((cell.row as f32, cell.col as f32));
                 }
             }
             if pane_resp.dragged() {
                 if let Some(pos) = pane_resp.interact_pointer_pos() {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     pane.sel_end = Some(cell);
+                    if let Some(s) = pane.sel_start {
+                        pane.sel_anim_start = Some((s.row as f32, s.col as f32));
+                    }
+                    pane.sel_anim_end = Some((cell.row as f32, cell.col as f32));
                 }
             }
             if pane_resp.drag_stopped() {
@@ -2987,11 +3105,63 @@ impl GlyphApp {
                     out.copy_text = Some(text);
                 }
             }
-            if pane_resp.clicked() && !pane_resp.double_clicked() {
+            if pane_resp.clicked()
+                && !pane_resp.double_clicked()
+                && !pane_resp.triple_clicked()
+            {
                 pane.sel_start = None;
                 pane.sel_end = None;
             }
         }
+
+        // After ↑/↓ history navigation, the shell has redrawn the
+        // recalled line: resync the local mirror from the screen (and
+        // refresh the ghost suggestion from the synced text).
+        if pane.sync_line_from_screen && pane.term.alt_screen.is_none() {
+            pane.sync_line_from_screen = false;
+            let cursor_row = pane.term.cursor.row;
+            pane.line = crate::session::input_line_text(&pane.term, cursor_row);
+            pane.update_suggestion();
+        }
+
+        // Ease the selection highlight toward the real selection (same
+        // exponential smoothing as the cursor). Runs once per pane per
+        // frame; the display range is consumed by the highlight pass.
+        let sel_display: Option<((f32, f32), (f32, f32))> =
+            match (pane.sel_start, pane.sel_end) {
+                (Some(ss), Some(se)) => {
+                    let target_start = (ss.row as f32, ss.col as f32);
+                    let target_end = (se.row as f32, se.col as f32);
+                    let mut ds = pane.sel_anim_start.unwrap_or(target_start);
+                    let mut de = pane.sel_anim_end.unwrap_or(target_end);
+                    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+                    let t = 1.0 - (-30.0f32 * dt).exp();
+                    for (v, target) in [
+                        (&mut ds.0, target_start.0),
+                        (&mut ds.1, target_start.1),
+                        (&mut de.0, target_end.0),
+                        (&mut de.1, target_end.1),
+                    ] {
+                        *v += (target - *v) * t;
+                        if (*v - target).abs() < 0.02 {
+                            *v = target;
+                        }
+                    }
+                    pane.sel_anim_start = Some(ds);
+                    pane.sel_anim_end = Some(de);
+                    let animating = ds != target_start || de != target_end;
+                    if animating {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                    if (ds.0, ds.1) <= (de.0, de.1) {
+                        Some((ds, de))
+                    } else {
+                        Some((de, ds))
+                    }
+                }
+                _ => None,
+            };
 
         // Paint rows
         let lines = pane.term.visible_lines_ref();
@@ -3022,19 +3192,22 @@ impl GlyphApp {
                 }
             }
 
-            // selection highlight
-            if let (Some(ss), Some(se)) = (pane.sel_start, pane.sel_end) {
-                let (s0, s1) = normalize_selection(ss, se);
-                if row_idx >= s0.row && row_idx <= s1.row {
-                    let start_col = if row_idx == s0.row { s0.col } else { 0 };
-                    let end_col = if row_idx == s1.row {
-                        s1.col.min(cols.saturating_sub(1))
+            // selection highlight (eased display range, fractional cols)
+            if let Some(((ds_row, ds_col), (de_row, de_col))) = sel_display {
+                let r0 = ds_row.floor();
+                let r1 = de_row.floor();
+                let row_f = row_idx as f32;
+                if row_f >= r0 && row_f <= r1 {
+                    let start_col = if row_f == r0 { ds_col.max(0.0) } else { 0.0 };
+                    let end_col = if row_f == r1 {
+                        de_col.min(cols.saturating_sub(1) as f32)
                     } else {
-                        cols.saturating_sub(1)
+                        cols.saturating_sub(1) as f32
                     };
-                    if start_col <= end_col {
-                        let x0 = origin.x + start_col as f32 * cell_w;
-                        let x1 = origin.x + (end_col + 1) as f32 * cell_w;
+                    let x0 = origin.x + start_col * cell_w;
+                    let x1 = (origin.x + (end_col + 1.0) * cell_w)
+                        .min(origin.x + cols as f32 * cell_w);
+                    if x1 > x0 + 0.5 {
                         let sel = to_color32(theme.selection);
                         painter.rect_filled(
                             egui::Rect::from_min_max(
@@ -3075,13 +3248,17 @@ impl GlyphApp {
                 let fg = cell.effective_fg();
                 let (ital, und) = (cell.italic, cell.underline);
                 let mut job = egui::text::LayoutJob::default();
-                job.append(&cell.c.to_string(), 0.0, fmt.clone());
+                let mut text_buf = String::new();
+                cell.push_text(&mut text_buf);
+                job.append(&text_buf, 0.0, fmt.clone());
                 let start = col;
                 col += 1;
                 while col < line_len {
                     let c = &line[col];
                     if c.effective_fg() == fg && c.italic == ital && c.underline == und {
-                        job.append(&c.c.to_string(), 0.0, fmt.clone());
+                        text_buf.clear();
+                        c.push_text(&mut text_buf);
+                        job.append(&text_buf, 0.0, fmt.clone());
                         col += 1;
                     } else {
                         break;
@@ -3107,9 +3284,27 @@ impl GlyphApp {
                     pane.cursor_anim_col = target_col;
                     pane.cursor_anim_row = target_row;
                     pane.cursor_anim_initialized = true;
+                } else if !pane.cursor_smooth_next
+                    && (target_col - pane.cursor_anim_col).abs() <= 1.0
+                    && (target_row - pane.cursor_anim_row).abs() <= 1.0
+                {
+                    // Single-step navigation (arrow keys): snap exactly
+                    // to the cell. Smoothing these made the bar lag between
+                    // letters and, if frames ran out mid-flight, come to
+                    // rest floating mid-glyph instead of on the character.
+                    // Typing sets `cursor_smooth_next`, which keeps the
+                    // glide for text entry (see the smoothing branch).
+                    pane.cursor_anim_col = target_col;
+                    pane.cursor_anim_row = target_row;
                 } else {
+                    // The glide flag is set on the keypress, before the
+                    // PTY echo moves the cursor; only consume it once an
+                    // actual move has happened and settled.
+                    let was_off_target = pane.cursor_anim_col != target_col
+                        || pane.cursor_anim_row != target_row;
                     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
-                    // Exponential smoothing: smooth but responsive while typing.
+                    // Exponential smoothing for larger jumps (click to
+                    // position, programmatic cursor moves).
                     let speed = 34.0_f32;
                     let t = 1.0 - (-speed * dt).exp();
                     pane.cursor_anim_col += (target_col - pane.cursor_anim_col) * t;
@@ -3124,8 +3319,18 @@ impl GlyphApp {
                     }
                     let animating = (target_col - pane.cursor_anim_col).abs() >= 0.02
                         || (target_row - pane.cursor_anim_row).abs() >= 0.02;
+                    if !animating && was_off_target {
+                        // Settled after a real move: the next single-step
+                        // move snaps again unless it comes from typing.
+                        pane.cursor_smooth_next = false;
+                    }
                     if animating {
-                        ui.ctx().request_repaint();
+                        // Time-based wake-ups (like the PTY path below)
+                        // instead of immediate repaints, so the glide
+                        // always runs to completion at ~60 FPS even
+                        // while the terminal is otherwise idle.
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(16));
                     }
                 }
 
@@ -3199,8 +3404,10 @@ impl GlyphApp {
                 if draw_block {
                     if let Some(cell) = line.get(cursor_col) {
                         if cell.c != ' ' {
-                            let galley = painter
-                                .layout_no_wrap(cell.c.to_string(), font_id.clone(), bg);
+                            let mut text_buf = String::new();
+                            cell.push_text(&mut text_buf);
+                            let galley =
+                                painter.layout_no_wrap(text_buf, font_id.clone(), bg);
                             painter.galley(egui::pos2(cx, cy), galley, bg);
                         }
                     }
@@ -3358,6 +3565,11 @@ impl GlyphApp {
 
         if self.rename_open {
             let mut name_text = self.rename_text.clone();
+            let mut pending_color = self.pending_tab_color;
+            let mut custom = self.custom_color.clone();
+            let select_all = self.rename_select_all;
+            let mut select_applied = false;
+            let mut pending_changed = false;
             let mut action: Option<bool> = None; // Some(true)=aplicar, Some(false)=cancelar
             let mut header_close = false;
             let resp = egui::Modal::new(egui::Id::new("glyph_rename_modal"))
@@ -3389,12 +3601,101 @@ impl GlyphApp {
                         290.0,
                         blend_color(text, to_color32(self.theme.bg), 0.7),
                     );
+                    if select_all {
+                        // egui 0.31: the TextEdit state is stored per widget
+                        // id (`TextEditOutput.state`, persisted via
+                        // `TextEditState::load`/`store`). Select the whole
+                        // current name exactly once, so typing replaces it
+                        // without a prior double-click or Ctrl+A. CCursor
+                        // indices are character counts, not bytes.
+                        let len_chars = name_text.chars().count();
+                        let mut state = egui::widgets::text_edit::TextEditState::load(
+                            ui.ctx(),
+                            edit.id,
+                        )
+                        .unwrap_or_default();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len_chars),
+                        )));
+                        state.store(ui.ctx(), edit.id);
+                        select_applied = true;
+                        ui.ctx().request_repaint();
+                    }
                     if !ui.memory(|m| m.has_focus(edit.id)) {
                         edit.request_focus();
                     }
+                    let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Color de pestaña")
+                            .color(text)
+                            .strong()
+                            .size(13.0),
+                    );
+                    ui.label(
+                        RichText::new("Elige un color para esta pestaña; se aplica al guardar")
+                            .color(muted)
+                            .size(12.0),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for c in TAB_COLORS {
+                            let selected = pending_color == Some(c);
+                            let (rect, swatch) = ui
+                                .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect, 6.0, c);
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    6.0,
+                                    Stroke::new(2.0_f32, text),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if swatch.clicked() {
+                                pending_color = Some(c);
+                                pending_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Custom #RRGGBB").color(muted));
+                        let custom_edit = styled_text_edit(
+                            ui,
+                            &mut custom,
+                            "#7c6dff",
+                            120.0,
+                            blend_color(text, to_color32(self.theme.bg), 0.7),
+                        );
+                        if ui.button("Aplicar").clicked()
+                            || (enter_pressed && custom_edit.has_focus())
+                        {
+                            if let Some(c) = parse_hex_color(&custom) {
+                                pending_color = Some(c);
+                                pending_changed = true;
+                            } else {
+                                self.set_status("Color inválido, usa #RRGGBB".to_string());
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Quitar color").clicked() {
+                            pending_color = None;
+                            pending_changed = true;
+                        }
+                        if pending_color.is_none() {
+                            ui.label(RichText::new("Sin color").color(muted).size(12.0));
+                        }
+                    });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Guardar").clicked() || ui.input(|i| i.key_pressed(Key::Enter))
+                        if ui.button("Guardar").clicked()
+                            || (enter_pressed && edit.has_focus())
                         {
                             action = Some(true);
                         }
@@ -3426,109 +3727,22 @@ impl GlyphApp {
                         self.refresh_tab_titles();
                         self.set_status("Nombre restablecido a la ruta actual".to_string());
                     }
+                    self.tabs[self.active].color = pending_color;
                 }
+                // Cancelar/cerrar/fondo and "Usar ruta" (whose name reset
+                // already happened inside the closure) discard the pending
+                // color: the tab's real color is left untouched.
                 self.rename_open = false;
             } else {
                 self.rename_text = name_text;
-            }
-        }
-
-        if self.color_open {
-            let mut custom = self.custom_color.clone();
-            let mut picked: Option<Color32> = None;
-            let mut remove_color = false;
-            let mut action: Option<bool> = None;
-            let mut header_close = false;
-            let resp = egui::Modal::new(egui::Id::new("glyph_color_modal"))
-                .frame(frame)
-                .backdrop_color(Color32::from_black_alpha(140))
-                .show(ctx, |ui| {
-                    ui.set_min_width(300.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Color de pestaña")
-                                .color(text)
-                                .strong()
-                                .size(14.0),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            header_close = Self::modal_close_button(ui, muted);
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Elige un color para la pestaña activa")
-                            .color(muted)
-                            .size(12.0),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for c in TAB_COLORS {
-                            let selected = self.tabs[self.active].color == Some(c);
-                            let (rect, swatch) = ui
-                                .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
-                            ui.painter().rect_filled(rect, 6.0, c);
-                            if selected {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    6.0,
-                                    Stroke::new(2.0_f32, text),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if swatch.clicked() {
-                                picked = Some(c);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Custom #RRGGBB").color(muted));
-                        styled_text_edit(
-                            ui,
-                            &mut custom,
-                            "#7c6dff",
-                            120.0,
-                            blend_color(text, to_color32(self.theme.bg), 0.7),
-                        );
-                        if ui.button("Aplicar").clicked() {
-                            if let Some(c) = parse_hex_color(&custom) {
-                                picked = Some(c);
-                            } else {
-                                self.set_status("Color inválido, usa #RRGGBB".to_string());
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Quitar color").clicked() {
-                            remove_color = true;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Cerrar").clicked() {
-                                action = Some(false);
-                            }
-                        });
-                    });
-                });
-            if resp.backdrop_response.clicked() {
-                action = Some(false);
-            }
-            if header_close {
-                action = Some(false);
-            }
-            if let Some(c) = picked {
-                self.tabs[self.active].color = Some(c);
-                self.set_status("Color de pestaña actualizado".to_string());
-            }
-            if remove_color {
-                self.tabs[self.active].color = None;
-                self.set_status("Color de pestaña quitado".to_string());
-            }
-            if action.is_some() {
-                self.color_open = false;
-            } else {
                 self.custom_color = custom;
+                self.pending_tab_color = pending_color;
+            }
+            if select_applied {
+                self.rename_select_all = false;
+            }
+            if pending_changed && self.rename_open {
+                ctx.request_repaint();
             }
         }
     }
@@ -3790,13 +4004,10 @@ impl GlyphApp {
                         ui.add_space(8.0);
                         ui.group(|ui| {
                             ui.label(RichText::new("Pestañas").color(text));
-                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla. Usa el botón de color para personalizarla.").color(muted));
-                            if ui.button("Abrir gestor de color").clicked() {
-                                self.color_open = true;
-                                self.custom_color = match self.tabs[self.active].color {
-                                    Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
-                                    None => "#7c6dff".to_string(),
-                                };
+                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla y cambiar su color en el mismo editor.").color(muted));
+                            if ui.button("Abrir editor de pestaña").clicked() {
+                                let active = self.active;
+                                self.open_tab_edit_modal(active);
                             }
                         });
                         ui.add_space(8.0);
@@ -4236,6 +4447,10 @@ impl GlyphApp {
 
 impl eframe::App for GlyphApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.exit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if !self.drain_ptys() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -4268,7 +4483,7 @@ impl eframe::App for GlyphApp {
         self.handle_escapes(ctx);
         // Prevent egui keyboard focus navigation (Tab / Arrow keys) from landing
         // on chrome widgets while typing commands in the terminal.
-        if !self.show_settings && !self.rename_open && !self.color_open && !self.split_open {
+        if !self.show_settings && !self.rename_open && !self.split_open {
             if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -4284,6 +4499,14 @@ impl eframe::App for GlyphApp {
         self.render_toast(ctx);
         self.handle_window_resize(ctx);
         self.sync_window_state(ctx);
+
+        // Last tab/pane closed during this frame: close the window now
+        // rather than relying on a further frame being scheduled (the
+        // top-of-update check covers any path that still gets one).
+        if self.exit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
 
         // Event-driven rendering: when a PTY produced output during this
         // frame, coalesce the burst at ~60 FPS for smooth output without
@@ -4713,6 +4936,61 @@ fn pos_to_cell(
     CellPos { row, col }
 }
 
+/// Keystrokes that delete `[sel_start, sel_end]` (cell columns, inclusive)
+/// from the shell's current input line: move the cursor to just past the
+/// selection with arrow keys, then Backspace over it. The range is clamped
+/// to the line content (prompt and trailing padding excluded) so the
+/// backspaces can never eat characters before the selection. Counts are
+/// in characters, not cells: wide glyphs occupy 2 cells but are one
+/// buffer character / one arrow-key step. `None` when nothing would be
+/// deleted.
+fn selection_deletion_payload(
+    line: &[Cell],
+    cursor_col: usize,
+    sel_start: usize,
+    sel_end: usize,
+    app_cursor: bool,
+) -> Option<String> {
+    let (content_start, content_end) = crate::session::line_content_range(line);
+    let sel_start = sel_start.max(content_start);
+    let sel_end = sel_end.min(content_end);
+    if sel_start > sel_end {
+        return None;
+    }
+    let chars_between = |from: usize, to: usize| {
+        let (from, to) = (from.min(line.len()), to.min(line.len()));
+        if from >= to {
+            0
+        } else {
+            line[from..to].iter().filter(|c| c.width > 0).count()
+        }
+    };
+    let sel_chars = chars_between(sel_start, sel_end + 1);
+    if sel_chars == 0 {
+        return None;
+    }
+    let boundary = sel_end + 1;
+    let mut bytes = String::new();
+    let arrow = |key: Key, out: &mut String| {
+        if let Some(seq) = key_to_bytes(key, Modifiers::NONE, app_cursor) {
+            out.push_str(&String::from_utf8_lossy(&seq));
+        }
+    };
+    if cursor_col < boundary {
+        for _ in 0..chars_between(cursor_col, boundary) {
+            arrow(Key::ArrowRight, &mut bytes);
+        }
+    } else if cursor_col > boundary {
+        for _ in 0..chars_between(boundary, cursor_col) {
+            arrow(Key::ArrowLeft, &mut bytes);
+        }
+    }
+    for _ in 0..sel_chars {
+        bytes.push('\u{7f}'); // DEL = Backspace for the shell
+    }
+    Some(bytes)
+}
+
 fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) {
     if (a.row, a.col) <= (b.row, b.col) {
         (a, b)
@@ -4738,7 +5016,7 @@ fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
         }
         let mut s = String::new();
         for c in c0..=c1.min(line.len().saturating_sub(1)) {
-            s.push(line[c].c);
+            line[c].push_text(&mut s);
         }
         if row != end.row {
             while s.ends_with(' ') {
@@ -4821,7 +5099,10 @@ fn read_clipboard_text() -> Option<String> {
 fn screen_to_text(term: &Terminal) -> String {
     let mut out = String::new();
     for line in term.scrollback.iter() {
-        let mut s: String = line.iter().map(|c| c.c).collect();
+        let mut s = String::new();
+        for cell in line.iter() {
+            cell.push_text(&mut s);
+        }
         while s.ends_with(' ') {
             s.pop();
         }
@@ -4829,7 +5110,10 @@ fn screen_to_text(term: &Terminal) -> String {
         out.push('\n');
     }
     for line in term.screen.iter() {
-        let mut s: String = line.iter().map(|c| c.c).collect();
+        let mut s = String::new();
+        for cell in line.iter() {
+            cell.push_text(&mut s);
+        }
         while s.ends_with(' ') {
             s.pop();
         }
@@ -5155,7 +5439,112 @@ fn meta_char(key: Key) -> Option<u8> {
     Some(c as u8)
 }
 
+/// Bundled symbol fallback (Noto Sans Symbols 2, SIL OFL 1.1; see
+/// `assets/fonts/NotoSansSymbols2-OFL.txt`). It covers the glyphs plain
+/// monospace fonts lack and TUIs rely on for spinners and status icons:
+/// Braille (U+2800-U+28FF, e.g. OpenCode's default "dots" spinner and its
+/// title shimmer), arcs/quadrants (U+25DC-U+25DF, U+25F4-U+25F7), geometric
+/// shapes, dingbats and the U+1FB00 octants. Without a fallback covering
+/// these, egui renders its replacement box (tofu) instead.
+/// Subsetted to terminal symbol ranges and gzipped by
+/// `scripts/subset-bundled-fonts.py` (269 KB raw / 115 KB embedded,
+/// down from 1.2 MB upstream; retained glyphs are unchanged).
+const BUNDLED_SYMBOL_FONT: &[u8] =
+    include_bytes!("../assets/fonts/NotoSansSymbols2-Regular.ttf.gz");
+
+/// Bundled Nerd Font symbols (Symbols Nerd Font Mono; see
+/// `assets/fonts/SymbolsNerdFontMono-LICENSE.txt` and
+/// `SymbolsNerdFontMono-ATTRIBUTION.txt`). Covers the Private Use Area
+/// icon glyphs TUIs such as starship/eza/yazi emit (powerline separators
+/// U+E0B0..., Font Awesome, codicons...), which no plain monospace or
+/// symbol font provides. Bundled so icons work with no system Nerd Font
+/// installed; a system Nerd Font still fills any gaps it has.
+/// Subsetted to the BMP (the SMP Material Design set, ~6.9k glyphs, is
+/// left to a system Nerd Font) and gzipped by
+/// `scripts/subset-bundled-fonts.py` (1.2 MB raw / 795 KB embedded,
+/// down from 2.5 MB upstream; retained glyphs are unchanged).
+const BUNDLED_NERD_FONT: &[u8] =
+    include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf.gz");
+
+/// System fallback fonts larger than this are skipped. egui parses every
+/// font in a family at first use and keeps the bytes around, so loading
+/// e.g. a 19 MB Noto CJK collection on every start would tax every user
+/// for a script most never display; smaller per-script fallbacks (such
+/// as Droid Sans Fallback) are still picked up.
+const MAX_FALLBACK_FONT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Filename substrings (compared lowercase, with spaces/`_`/`-` removed) of
+/// system fallback fonts, in priority order. The first matching file for
+/// each pattern is loaded once. Nerd Font / icon fonts come first because
+/// they are the only common source of Private Use Area glyphs (powerline
+/// separators, file icons, Font Awesome, ...); broad symbol fonts follow.
+const FALLBACK_FONT_PATTERNS: &[&str] = &[
+    "symbolsnerdfontmono",
+    "symbolsnerdfont",
+    "nerdfont",
+    // Meslo is the classic Powerline-patched family; its Nerd Font files
+    // are named e.g. "MesloLGSNF-Regular" with no "nerd" in the name.
+    "meslo",
+    "fontawesome",
+    "materialdesignicons",
+    "powerline",
+    "notosanssymbols2",
+    "notosanssymbols",
+    "freemono",
+    "dejavusans",
+    "freesans",
+    "notosansmath",
+    // CJK: the huge multi-face collections are size-guarded out (see
+    // MAX_FALLBACK_FONT_BYTES); smaller fallbacks still load.
+    "notosanscjk",
+    "notoserifcjk",
+    "droidsansfallback",
+    "symbola",
+    "unifont",
+    "seguisym",
+    "segoeuisymbol",
+    "applesymbols",
+    "arialunicode",
+    "opensymbol",
+];
+
 fn setup_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(build_font_definitions());
+}
+
+/// Lowercase a font file name and drop separators so patterns match names
+/// like "Segoe UI Symbol.ttf" and "SymbolsNerdFontMono-Regular.ttf" alike.
+fn normalize_font_file_name(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-'))
+        .collect()
+}
+
+fn fallback_pattern_matches(normalized_name: &str, pattern: &str) -> bool {
+    // DejaVu Sans Mono is a primary-font candidate, not a fallback; the
+    // plain (proportional) DejaVu Sans is the one with Braille coverage.
+    if pattern == "dejavusans" && normalized_name.contains("dejavusansmono") {
+        return false;
+    }
+    normalized_name.contains(pattern)
+}
+
+/// Prefer regular faces over bold/italic/oblique variants of a fallback
+/// font, then shorter paths (system truetype dirs over nested copies).
+fn fallback_variant_penalty(path: &str) -> (usize, usize) {
+    let lower = normalize_font_file_name(path);
+    let penalty = if lower.contains("bold") {
+        2
+    } else if lower.contains("italic") || lower.contains("oblique") {
+        1
+    } else {
+        0
+    };
+    (penalty, path.len())
+}
+
+fn build_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut candidates: Vec<String> = Vec::new();
 
@@ -5242,99 +5631,194 @@ fn setup_fonts(ctx: &egui::Context) {
     }
 
     // Symbol fallback fonts so exotic prompt glyphs (kali `㉿`, powerline,
-    // nerd icons, CJK punctuation...) never render as tofu boxes.
-    let symbol_patterns = [
-        "NotoSansSymbols2-Regular",
-        "NotoSansSymbols-Regular",
-        "NotoSansSymbols2",
-        "NotoSansSymbols",
-        "Symbola",
-        "unifont",
-        "seguisym",
-        "Segoe UI Symbol",
-        "Apple Symbols",
-        "Arial Unicode",
-        "DejaVuSans",
-    ];
-    for font_path in find_symbol_fonts() {
-        let lower = font_path.to_lowercase();
-        let Some(pattern) = symbol_patterns
-            .iter()
-            .find(|p| lower.contains(&p.to_lowercase()))
-        else {
+    // nerd icons, Braille spinners, CJK punctuation...) never render as
+    // tofu boxes. egui walks each family in order and uses the first font
+    // that has the glyph, so append fallbacks after the mono candidates.
+    // Order among fallbacks decides whose glyph wins (and its advance
+    // width), so it is deliberate:
+    //
+    // 1. Bundled Nerd Font symbols: monospaced PUA icons (powerline,
+    //    Font Awesome...). Before system fonts so the monospaced variant
+    //    wins over a proportional Nerd Font's double-width icons.
+    insert_bundled_font(&mut fonts, "bundled_nerd_symbols_mono", BUNDLED_NERD_FONT);
+
+    // 2. System symbol/icon fonts, notably a user-installed Nerd Font for
+    //    Private Use Area icons a bundled font lacks, and monospaced
+    //    symbol fonts such as FreeMono whose advances match the cell
+    //    width exactly. One file per pattern, regular faces first.
+    let system_fonts = find_symbol_fonts();
+    let mut inserted_paths: Vec<&str> = Vec::new();
+    for pattern in FALLBACK_FONT_PATTERNS {
+        // The bundled symbol font (step 3) is this pattern's canonical
+        // copy; loading a second full one would only duplicate it.
+        // (Symbols Nerd Font Mono is *not* skipped: a full system copy
+        // fills the SMP Material Design set the bundle omits.)
+        if *pattern == "notosanssymbols2" {
             continue;
-        };
-        if let Ok(data) = std::fs::read(&font_path) {
-            let name = format!("sym_{}", pattern.replace(' ', "_"));
-            if fonts.font_data.contains_key(&name) {
+        }
+        let mut candidates: Vec<&String> = system_fonts
+            .iter()
+            .filter(|path| !inserted_paths.contains(&path.as_str()))
+            .filter(|path| {
+                let name = std::path::Path::new(path.as_str())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                fallback_pattern_matches(&normalize_font_file_name(name), pattern)
+            })
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        candidates.sort_by_key(|path| fallback_variant_penalty(path.as_str()));
+        // Size guard: never load a huge collection at startup. Walk the
+        // candidates in preference order so an oversized first choice
+        // (e.g. a Regular .ttc) does not block a usable smaller face.
+        for font_path in candidates {
+            if std::fs::metadata(font_path).map(|m| m.len()).unwrap_or(u64::MAX)
+                > MAX_FALLBACK_FONT_BYTES
+            {
                 continue;
             }
-            fonts.font_data.insert(
-                name.clone(),
-                std::sync::Arc::new(FontData::from_owned(data)),
-            );
-            fonts
-                .families
-                .get_mut(&FontFamily::Monospace)
-                .unwrap()
-                .push(name.clone());
-            fonts
-                .families
-                .get_mut(&FontFamily::Proportional)
-                .unwrap()
-                .push(name);
+            if let Ok(data) = std::fs::read(font_path.as_str()) {
+                let name = format!("sym_{pattern}");
+                if fonts.font_data.contains_key(&name) {
+                    break;
+                }
+                inserted_paths.push(font_path.as_str());
+                fonts.font_data.insert(
+                    name.clone(),
+                    std::sync::Arc::new(FontData::from_owned(data)),
+                );
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Monospace)
+                    .unwrap()
+                    .push(name.clone());
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Proportional)
+                    .unwrap()
+                    .push(name);
+                break;
+            }
         }
     }
 
-    ctx.set_fonts(fonts);
+    // 3. Bundled symbol font last: always present, even on systems with
+    //    no symbol font installed (minimal Linux, stock macOS/Windows),
+    //    but behind system fonts so a monospaced face (FreeMono) wins
+    //    glyphs like Braille and keeps advances cell-aligned.
+    insert_bundled_font(&mut fonts, "bundled_noto_symbols2", BUNDLED_SYMBOL_FONT);
+
+    fonts
 }
 
-/// Best-effort recursive search for common symbol fallback fonts (depth-limited).
-fn find_symbol_fonts() -> Vec<String> {
+/// Decompress a gzipped bundled font (see `BUNDLED_*_FONT`). These are
+/// fallback-only: on any decompression failure the font is skipped and
+/// the remaining fallback chain still applies (the glyph-coverage test
+/// in this module guards against a corrupted asset shipping unnoticed).
+fn gunzip_font(gzipped: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    flate2::read::GzDecoder::new(gzipped)
+        .read_to_end(&mut data)
+        .ok()?;
+    Some(data)
+}
+
+/// Register a gzipped font embedded with `include_bytes!` in both families.
+fn insert_bundled_font(fonts: &mut FontDefinitions, name: &str, gzipped: &'static [u8]) {
+    let Some(data) = gunzip_font(gzipped) else {
+        return;
+    };
+    fonts.font_data.insert(
+        name.to_string(),
+        std::sync::Arc::new(FontData::from_owned(data)),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Monospace)
+        .unwrap()
+        .push(name.to_string());
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .push(name.to_string());
+}
+
+/// Font directories searched for system fallback fonts.
+fn font_search_roots() -> Vec<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         roots.push(std::path::PathBuf::from(&home).join(".fonts"));
         roots.push(std::path::PathBuf::from(&home).join(".local/share/fonts"));
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(xdg_data_home) = std::env::var("XDG_DATA_HOME") {
+            if !xdg_data_home.is_empty() {
+                roots.push(std::path::PathBuf::from(xdg_data_home).join("fonts"));
+            }
+        }
+    }
     roots.push(std::path::PathBuf::from("/usr/share/fonts"));
+    roots.push(std::path::PathBuf::from("/usr/local/share/fonts"));
     #[cfg(target_os = "windows")]
     {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
         roots.push(std::path::PathBuf::from(windir).join("Fonts"));
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            roots.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Microsoft/Windows/Fonts"),
+            );
+        }
     }
     #[cfg(target_os = "macos")]
     {
         roots.push(std::path::PathBuf::from("/System/Library/Fonts"));
         roots.push(std::path::PathBuf::from("/Library/Fonts"));
+        if let Ok(home) = std::env::var("HOME") {
+            roots.push(std::path::PathBuf::from(home).join("Library/Fonts"));
+        }
     }
+    roots
+}
 
-    let wanted = [
-        "notosanssymbols2",
-        "notosanssymbols",
-        "symbola",
-        "unifont",
-        "seguisym",
-        "seguiemj",
-        "apple symbols",
-        "arial unicode",
-        "dejavusans.ttf",
-        "dejavusans-bold",
-    ];
+/// Best-effort recursive search for system symbol/icon fallback fonts.
+///
+/// The depth travels with each directory on the stack (a subdirectory is
+/// one level deeper than its parent). An earlier version counted *visited*
+/// directories instead, so the walk stopped after a handful of unrelated
+/// folders and never reached e.g. `truetype/noto/` — no fallback font was
+/// ever found and missing glyphs rendered as tofu.
+fn find_symbol_fonts() -> Vec<String> {
+    find_symbol_fonts_in(&font_search_roots())
+}
+
+fn find_symbol_fonts_in(roots: &[std::path::PathBuf]) -> Vec<String> {
+    const MAX_DEPTH: usize = 4;
+    const MAX_DIRS: usize = 4096;
     let mut found: Vec<String> = Vec::new();
-    let mut stack: Vec<std::path::PathBuf> = roots;
-    let mut depth = 0usize;
-    while let Some(dir) = stack.pop() {
-        if depth > 6 {
+    let mut stack: Vec<(std::path::PathBuf, usize)> =
+        roots.iter().map(|root| (root.clone(), 0)).collect();
+    let mut visited_dirs = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        visited_dirs += 1;
+        if visited_dirs > MAX_DIRS {
             break;
         }
-        depth += 1;
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                stack.push(path);
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -5344,16 +5828,34 @@ fn find_symbol_fonts() -> Vec<String> {
             if !lname.ends_with(".ttf") && !lname.ends_with(".ttc") && !lname.ends_with(".otf") {
                 continue;
             }
-            if wanted.iter().any(|w| lname.contains(w)) && !found.iter().any(|f| f.ends_with(name)) {
+            // Colour emoji fonts (CBDT bitmaps) cannot be rasterised
+            // by egui; including them would only add more tofu boxes.
+            if lname.contains("emoji") {
+                continue;
+            }
+            let normalized = normalize_font_file_name(name);
+            if FALLBACK_FONT_PATTERNS
+                .iter()
+                .any(|pattern| fallback_pattern_matches(&normalized, pattern))
+            {
                 found.push(path.to_string_lossy().to_string());
             }
         }
     }
+    found.sort();
+    found.dedup();
     found
 }
 
 fn setup_style(ctx: &egui::Context, theme: &Theme) {
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+        // egui's default 0.3 s double-click window is shorter than a
+        // typical human double-click (~0.35-0.5 s), which made tab
+        // double-clicks (rename) and word selection feel flaky. 0.5 s
+        // matches common OS defaults.
+        o.input_options.max_double_click_delay = 0.5;
+    });
     let mut style = (*ctx.style()).clone();
     // Detect light themes by their panel luminance, not by name, so themes
     // like Solarized Light also get light menus, tooltips and hovers.
@@ -5730,6 +6232,48 @@ mod tests {
             panic!("split");
         };
         assert!((*ratio - 0.5).abs() < 1e-6, "horizontal resize is a no-op");
+    }
+
+    #[test]
+    fn selection_deletion_payload_cases() {
+        fn cells(text: &str) -> Vec<Cell> {
+            text.chars()
+                .map(|c| Cell { c, ..Default::default() })
+                .collect()
+        }
+        // Whole line selected (incl. prompt cells in range): clamped to
+        // content, cursor already at end -> pure backspaces.
+        let line = cells("\u{276F} ls -la");
+        assert_eq!(
+            selection_deletion_payload(&line, 8, 0, 99, false).as_deref(),
+            Some("\u{7f}\u{7f}\u{7f}\u{7f}\u{7f}\u{7f}")
+        );
+        // Cursor before the selection ("ls" at cols 2..=3, cursor at 2):
+        // move right 2, then backspace 2.
+        assert_eq!(
+            selection_deletion_payload(&line, 2, 2, 3, false).as_deref(),
+            Some("\x1b[C\x1b[C\u{7f}\u{7f}")
+        );
+        // Cursor after the selection (at end): move left over " -la" to
+        // just past "ls", then backspace over it.
+        assert_eq!(
+            selection_deletion_payload(&line, 8, 2, 3, false).as_deref(),
+            Some("\x1b[D\x1b[D\x1b[D\x1b[D\u{7f}\u{7f}")
+        );
+        // Selection over trailing padding only: nothing real to delete.
+        let padded = cells("ls   ");
+        assert_eq!(selection_deletion_payload(&padded, 2, 3, 4, false), None);
+
+        // Wide char: one buffer character occupying two cells.
+        let mut wide = cells("\u{276F} a\u{1F680}b");
+        wide.insert(4, Cell { c: ' ', width: 0, ..Default::default() });
+        wide[3].width = 2; // cols: ❯ ␣ a 🚀 spacer b
+        // Cursor after 'b' (col 6), selection = rocket cells 3..=4:
+        // left 1 (over 'b'), backspace 1 (the rocket).
+        assert_eq!(
+            selection_deletion_payload(&wide, 6, 3, 4, false).as_deref(),
+            Some("\x1b[D\u{7f}")
+        );
     }
 
     #[test]
@@ -6293,5 +6837,127 @@ mod tests {
             "/etc/profile replay only on non-Linux"
         );
         assert!(!bash.contains("@LOGIN_PROFILE@"), "token must be expanded");
+    }
+
+    #[test]
+    fn shell_integrations_mark_prompt_with_osc133() {
+        // Triple-click line selection excludes the prompt exactly only
+        // if every generated prompt is wrapped in OSC 133 A/B marks.
+        let colors = prompt_colors(&Theme::dracula());
+        for style in PROMPT_STYLES {
+            let zsh = zsh_integration(&colors, style);
+            assert!(
+                zsh.contains(r"\e]133;A") && zsh.contains(r"\e]133;B"),
+                "zsh style {style} missing OSC 133 marks"
+            );
+            let bash = bash_integration(&colors, style);
+            assert!(
+                bash.contains(r"\e]133;A") && bash.contains(r"\e]133;B"),
+                "bash style {style} missing OSC 133 marks"
+            );
+        }
+    }
+
+    #[test]
+    fn find_symbol_fonts_walks_nested_font_dirs() {
+        // Regression test: the walk used to stop after a few visited
+        // directories, so fonts nested under e.g. `truetype/noto/` were
+        // never found and missing glyphs rendered as tofu boxes.
+        let root = std::env::temp_dir()
+            .join(format!("glyph-font-search-test-{}", std::process::id()));
+        let nested = root.join("truetype").join("noto");
+        let deep = root.join("a").join("b").join("c");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(nested.join("NotoSansSymbols2-Regular.ttf"), b"").unwrap();
+        std::fs::write(deep.join("SymbolsNerdFontMono-Regular.ttf"), b"").unwrap();
+        // Nerd Font files whose names carry no "nerd" substring.
+        std::fs::write(root.join("MesloLGSNF-Regular.ttf"), b"").unwrap();
+        std::fs::write(root.join("PowerlineSymbols.otf"), b"").unwrap();
+        std::fs::write(root.join("DroidSansFallbackFull.ttf"), b"").unwrap();
+        // The primary monospace font is not a fallback, and colour emoji
+        // fonts cannot be rasterised by egui: both must be excluded.
+        std::fs::write(root.join("DejaVuSansMono.ttf"), b"").unwrap();
+        std::fs::write(root.join("NotoColorEmoji.ttf"), b"").unwrap();
+
+        let found = find_symbol_fonts_in(&[root.clone()]);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            found.iter().any(|p| p.contains("NotoSansSymbols2")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.contains("SymbolsNerdFontMono")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.contains("MesloLGSNF")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.contains("PowerlineSymbols")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.contains("DroidSansFallback")),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|p| p.contains("DejaVuSansMono")),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|p| p.contains("Emoji")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn monospace_fallback_covers_tui_spinner_glyphs() {
+        // Glyphs TUIs such as OpenCode emit for loading/status states: the
+        // "dots" spinner is Braille, alternatives are arcs/quadrants, and
+        // newer effects use octants. Plain monospace fonts (DejaVu Sans
+        // Mono, Liberation Mono, Noto Sans Mono) have none of the Braille
+        // block, so the fallback chain must supply them.
+        let definitions = build_font_definitions();
+        let mut fonts = eframe::epaint::text::FontsImpl::new(1.0, 1024, definitions);
+        let font_id = FontId::monospace(14.0);
+        // Braille dots spinner, arcs, quadrants, one U+1FB00 octant.
+        let spinners = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◜◝◞◟◴◵◶◷🬀";
+        for c in spinners.chars() {
+            assert!(
+                fonts.font(&font_id).has_glyph(c),
+                "missing glyph {c:?} U+{:04X}",
+                c as u32
+            );
+        }
+        // Status markers OpenCode uses for pending/running/completed tools.
+        for c in ['●', '▪', '■', '•', '✓', '✗'] {
+            assert!(
+                fonts.font(&font_id).has_glyph(c),
+                "missing glyph {c:?} U+{:04X}",
+                c as u32
+            );
+        }
+        // Private Use Area icons from Nerd Font-aware TUIs (powerline
+        // separators, home/folder/spinner icons): covered by the bundled
+        // Symbols Nerd Font Mono even with no system Nerd Font installed.
+        for c in ['\u{E0B0}', '\u{E0B2}', '\u{F015}', '\u{F07B}', '\u{F110}'] {
+            assert!(
+                fonts.font(&font_id).has_glyph(c),
+                "missing PUA glyph U+{:04X}",
+                c as u32
+            );
+        }
+        // Common emoji (monochrome presentation via the bundled symbol
+        // font and egui's default emoji font).
+        for c in ['\u{1F600}', '\u{1F389}', '\u{1F525}', '\u{2764}', '\u{2B50}'] {
+            assert!(
+                fonts.font(&font_id).has_glyph(c),
+                "missing emoji glyph {c:?} U+{:04X}",
+                c as u32
+            );
+        }
     }
 }
