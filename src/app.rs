@@ -1046,6 +1046,9 @@ pub struct GlyphApp {
     /// the tab on "Guardar" (discarded on Cancel/close/backdrop_Escape).
     pending_tab_color: Option<Color32>,
     split_open: bool,
+    /// Index of the tab currently being dragged to reorder (updated as
+    /// it swaps past neighbours), `None` when no tab drag is in flight.
+    drag_tab_idx: Option<usize>,
     /// Set when the last tab/pane is closed: the window itself should
     /// close (like Terminal.app ⌘W on the last tab). Processed at the
     /// top of `update`, where a viewport command can be sent.
@@ -1129,6 +1132,7 @@ impl GlyphApp {
             rename_select_all: false,
             pending_tab_color: None,
             split_open: false,
+            drag_tab_idx: None,
             exit_requested: false,
             custom_color: String::new(),
             last_viewport_title: String::new(),
@@ -1487,6 +1491,17 @@ impl GlyphApp {
                 fallback,
             );
         }
+    }
+
+    /// Move the tab at `from` to final index `to`, keeping `active`
+    /// pointing at the same tab. Used by drag-to-reorder.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = moved_active_index(self.active, from, to);
     }
 
     fn close_tab(&mut self) {
@@ -2317,6 +2332,11 @@ impl GlyphApp {
                     let mut split_rows = false;
                     let mut new_tab_clicked = false;
                     let mut tab_state_changed = false;
+                    // Drag-to-reorder state for this frame.
+                    let mut tab_rects: Vec<egui::Rect> = Vec::new();
+                    let mut drag_tab_idx: Option<usize> = self.drag_tab_idx;
+                    let mut drag_started_idx: Option<usize> = None;
+                    let mut drag_stopped = false;
 
                     // On macOS the native traffic lights are drawn by AppKit
                     // over the top-left corner of this bar. Reserve their space
@@ -2363,8 +2383,9 @@ impl GlyphApp {
                                 let height = bar_h;
                                 let (rect, tab_resp) = ui.allocate_exact_size(
                                     egui::vec2(width, height),
-                                    egui::Sense::CLICK,
+                                    egui::Sense::click_and_drag(),
                                 );
+                                tab_rects.push(rect);
                                 let hovered = tab_resp.hovered();
                                 let show_icons = active || hovered;
                                 let vis = compute_tab_visuals(
@@ -2400,6 +2421,15 @@ impl GlyphApp {
                                         .line_segment([rect.left_top(), rect.left_bottom()], stroke);
                                     ui.painter()
                                         .line_segment([rect.right_top(), rect.right_bottom()], stroke);
+                                }
+                                // The tab being dragged gets a stronger
+                                // top accent so the grab is visible.
+                                if drag_tab_idx == Some(i) {
+                                    let grab_rect = egui::Rect::from_min_max(
+                                        rect.left_top(),
+                                        egui::pos2(rect.right(), rect.top() + 3.0),
+                                    );
+                                    ui.painter().rect_filled(grab_rect, 0.0, accent);
                                 }
 
                                 // title
@@ -2501,6 +2531,14 @@ impl GlyphApp {
                                 }
                                 if menu_close {
                                     close_idx = Some(i);
+                                }
+
+                                if !icon_clicked && tab_resp.drag_started() {
+                                    drag_tab_idx = Some(i);
+                                    drag_started_idx = Some(i);
+                                }
+                                if !icon_clicked && tab_resp.drag_stopped() {
+                                    drag_stopped = true;
                                 }
 
                                 if !icon_clicked {
@@ -2613,6 +2651,45 @@ impl GlyphApp {
                             self.show_settings = !self.show_settings;
                         }
                     });
+
+                    // Drag-to-reorder: grabbing a tab activates it, then
+                    // it swaps past every tab whose centre the pointer
+                    // has crossed (among the other tabs' current rects).
+                    if let Some(started) = drag_started_idx {
+                        self.active = started;
+                        tab_state_changed = true;
+                    }
+                    if let Some(mut drag_idx) = drag_tab_idx {
+                        if let Some(pos) = ctx
+                            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                        {
+                            let in_bar_y = tab_rects
+                                .get(drag_idx)
+                                .map(|r| pos.y >= r.top() && pos.y <= r.bottom())
+                                .unwrap_or(false);
+                            if in_bar_y {
+                                let mut target = 0usize;
+                                for (j, rect) in tab_rects.iter().enumerate() {
+                                    if j != drag_idx && pos.x > rect.center().x {
+                                        target += 1;
+                                    }
+                                }
+                                if target != drag_idx && target < self.tabs.len() {
+                                    self.move_tab(drag_idx, target);
+                                    drag_idx = target;
+                                    tab_state_changed = true;
+                                }
+                            }
+                        }
+                        self.drag_tab_idx = if drag_stopped {
+                            None
+                        } else {
+                            Some(drag_idx)
+                        };
+                        if self.drag_tab_idx.is_some() {
+                            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                    }
 
                     if split_cols {
                         self.split_active_pane(true);
@@ -4991,6 +5068,20 @@ fn selection_deletion_payload(
     Some(bytes)
 }
 
+/// Where the active-tab index lands after the tab at `from` is moved to
+/// final index `to` (Vec remove+insert semantics).
+fn moved_active_index(active: usize, from: usize, to: usize) -> usize {
+    if active == from {
+        to
+    } else if from < active && active <= to {
+        active - 1
+    } else if to <= active && active < from {
+        active + 1
+    } else {
+        active
+    }
+}
+
 fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) {
     if (a.row, a.col) <= (b.row, b.col) {
         (a, b)
@@ -6232,6 +6323,23 @@ mod tests {
             panic!("split");
         };
         assert!((*ratio - 0.5).abs() < 1e-6, "horizontal resize is a no-op");
+    }
+
+    #[test]
+    fn moved_active_index_tracks_the_active_tab() {
+        // Moving the active tab itself.
+        assert_eq!(moved_active_index(1, 1, 3), 3);
+        assert_eq!(moved_active_index(3, 3, 0), 0);
+        // Moving a tab from before the active one to after it shifts it left.
+        assert_eq!(moved_active_index(2, 0, 3), 1);
+        assert_eq!(moved_active_index(3, 0, 3), 2);
+        // Moving a tab from after the active one to before it shifts right.
+        assert_eq!(moved_active_index(1, 3, 0), 2);
+        assert_eq!(moved_active_index(0, 3, 0), 1);
+        // Unaffected ranges stay put.
+        assert_eq!(moved_active_index(0, 1, 2), 0);
+        assert_eq!(moved_active_index(4, 0, 1), 4);
+        assert_eq!(moved_active_index(2, 2, 2), 2);
     }
 
     #[test]
