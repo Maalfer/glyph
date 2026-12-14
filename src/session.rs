@@ -477,7 +477,7 @@ pub fn line_content_range(line: &[Cell]) -> (usize, usize) {
 /// `line_content_range`. Returns `Some(s)` with `s > end` when the line
 /// is prompt-only (nothing typed yet), and `None` when no prompt was
 /// detected at all.
-fn prompt_content_start(line: &[Cell], end: usize) -> Option<usize> {
+pub fn prompt_content_start(line: &[Cell], end: usize) -> Option<usize> {
     let skip_spaces = |mut i: usize| {
         while i <= end && line[i].c == ' ' {
             i += 1;

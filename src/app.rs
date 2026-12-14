@@ -945,11 +945,29 @@ impl Pane {
         }
     }
 
-    fn complete_suggestion(&mut self) {
-        if let Some(s) = self.suggestion.clone() {
-            self.line.push_str(&s);
-            self.update_suggestion();
+    /// The text accepting the current ghost suggestion would insert:
+    /// the whole suffix, or (with `word`) only its first word plus the
+    /// following space — like fish's Ctrl+→. `None` when there is no
+    /// suggestion, the input is sensitive, or the cursor is not at the
+    /// end of the input line (accepting mid-line would insert at the
+    /// wrong place; the arrow then just moves the cursor).
+    fn accepted_suggestion(&self, word: bool) -> Option<String> {
+        if self.sensitive_input || self.term.alt_screen.is_some() {
+            return None;
         }
+        let sug = self.suggestion.as_ref()?;
+        let row = self.term.cursor.row.min(self.term.rows.saturating_sub(1));
+        let line = &self.term.screen[row];
+        let after = self.term.cursor.col.min(line.len());
+        if line[after..].iter().any(|c| c.c != ' ') {
+            return None;
+        }
+        let accepted = if word {
+            accept_word_prefix(sug).to_string()
+        } else {
+            sug.clone()
+        };
+        (!accepted.is_empty()).then_some(accepted)
     }
 
     fn update_suggestion(&mut self) {
@@ -1045,8 +1063,9 @@ pub struct GlyphApp {
     /// One-shot flag: select all the rename text the first frame the modal
     /// is shown after opening it (consumed when applied, never re-applied).
     rename_select_all: bool,
-    /// Pending tab color edited inside the rename modal; only applied to
-    /// the tab on "Guardar" (discarded on Cancel/close/backdrop_Escape).
+    /// Tab color shown as selected inside the rename modal. Picks apply
+    /// to the tab immediately (as in the old standalone color modal);
+    /// "Guardar" writes the same pending value along with the name.
     pending_tab_color: Option<Color32>,
     split_open: bool,
     /// Index of the tab currently being dragged to reorder (updated as
@@ -2166,10 +2185,22 @@ impl GlyphApp {
                             }
                         }
                     }
-                    if key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !in_alt_screen {
-                        if self.active_pane().suggestion.is_some() {
-                            self.active_pane_mut().complete_suggestion();
-                            continue;
+                    // Accept the ghost suggestion: Tab or → completes it
+                    // fully, Ctrl+→ completes one word (fish-style). The
+                    // accepted text goes through the normal send path so
+                    // it actually reaches the shell (previously Tab only
+                    // mutated the local mirror, never the PTY).
+                    if !in_alt_screen && !modifiers.alt && !modifiers.command {
+                        let word_accept = key == Key::ArrowRight && modifiers.ctrl;
+                        let full_accept = (key == Key::Tab && !modifiers.ctrl)
+                            || (key == Key::ArrowRight && !modifiers.ctrl);
+                        if full_accept || word_accept {
+                            if let Some(accepted) =
+                                self.active_pane().accepted_suggestion(word_accept)
+                            {
+                                text_to_send.push_str(&accepted);
+                                continue;
+                            }
                         }
                     }
                     // History navigation belongs to the shell (zsh/bash/
@@ -3316,6 +3347,39 @@ impl GlyphApp {
             pane.update_suggestion();
         }
 
+        // Resync the line mirror from the screen so the ghost suggestion
+        // stays precise: shell-side edits the mirror never sees
+        // (Ctrl-W/U/K, shell Tab completion, mid-line edits) otherwise
+        // make it stale or misaligned. Gated on a detected prompt (or a
+        // blank line) so output lines from running programs are not
+        // mistaken for input. Done before the row loop borrows the
+        // terminal for painting.
+        if !pane.sensitive_input && pane.term.alt_screen.is_none() {
+            let term_row = pane.term.cursor.row.min(pane.term.rows.saturating_sub(1));
+            let prompt_detected = {
+                let row_line = &pane.term.screen[term_row];
+                match row_line.iter().rposition(|c| c.c != ' ') {
+                    Some(end) => {
+                        crate::session::prompt_content_start(row_line, end).is_some()
+                    }
+                    None => true,
+                }
+            };
+            if prompt_detected {
+                pane.line = crate::session::input_line_text(&pane.term, term_row);
+                let cursor_at_end = {
+                    let row_line = &pane.term.screen[term_row];
+                    let after = pane.term.cursor.col.min(row_line.len());
+                    !row_line[after..].iter().any(|c| c.c != ' ')
+                };
+                if cursor_at_end {
+                    pane.update_suggestion();
+                } else {
+                    pane.suggestion = None;
+                }
+            }
+        }
+
         // Ease the selection highlight toward the real selection (same
         // exponential smoothing as the cursor). Runs once per pane per
         // frame; the display range is consumed by the highlight pass.
@@ -3605,12 +3669,15 @@ impl GlyphApp {
                     }
                 }
 
-                // Ghost suggestion: only if nothing was painted there already
+                // Ghost suggestion: only if nothing was painted there already.
+                // It starts AT the cursor cell (the insertion point), not
+                // one cell past it — the old +1 left a phantom blank cell
+                // before the suggested text.
                 if let Some(sug) = pane.suggestion.clone() {
                     let chars = sug.chars().count();
-                    let overlap = ghost_overlaps_text(line, cursor_col + 1, chars);
+                    let overlap = ghost_overlaps_text(line, cursor_col, chars);
                     if !overlap {
-                        let x = origin.x + (cursor_col as f32 + 1.0) * cell_w;
+                        let x = origin.x + cursor_col as f32 * cell_w;
                         let galley =
                             painter.layout_no_wrap(sug, font_id.clone(), SUGGESTION);
                         painter.galley(egui::pos2(x, cy), galley, SUGGESTION);
@@ -3828,7 +3895,7 @@ impl GlyphApp {
                             .size(13.0),
                     );
                     ui.label(
-                        RichText::new("Elige un color para esta pestaña; se aplica al guardar")
+                        RichText::new("Elige un color para esta pestaña")
                             .color(muted)
                             .size(12.0),
                     );
@@ -3850,10 +3917,16 @@ impl GlyphApp {
                             if swatch.clicked() {
                                 pending_color = Some(c);
                                 pending_changed = true;
+                                // Apply immediately (as the old standalone
+                                // color modal did) so the choice survives
+                                // closing the dialog by any means; Guardar
+                                // writes the same pending value again.
+                                self.tabs[self.active].color = Some(c);
                             }
                         }
                     });
                     ui.add_space(8.0);
+                    let mut custom_has_focus = false;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Custom #RRGGBB").color(muted));
                         let custom_edit = styled_text_edit(
@@ -3863,12 +3936,14 @@ impl GlyphApp {
                             120.0,
                             blend_color(text, to_color32(self.theme.bg), 0.7),
                         );
+                        custom_has_focus = custom_edit.has_focus();
                         if ui.button("Aplicar").clicked()
                             || (enter_pressed && custom_edit.has_focus())
                         {
                             if let Some(c) = parse_hex_color(&custom) {
                                 pending_color = Some(c);
                                 pending_changed = true;
+                                self.tabs[self.active].color = Some(c);
                             } else {
                                 self.set_status("Color inválido, usa #RRGGBB".to_string());
                             }
@@ -3879,6 +3954,7 @@ impl GlyphApp {
                         if ui.button("Quitar color").clicked() {
                             pending_color = None;
                             pending_changed = true;
+                            self.tabs[self.active].color = None;
                         }
                         if pending_color.is_none() {
                             ui.label(RichText::new("Sin color").color(muted).size(12.0));
@@ -3886,8 +3962,12 @@ impl GlyphApp {
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
+                        // Enter saves from anywhere except the custom
+                        // color field (where it means "apply this hex").
+                        // The name field check alone missed saves after
+                        // clicking a swatch, which moves focus off it.
                         if ui.button("Guardar").clicked()
-                            || (enter_pressed && edit.has_focus())
+                            || (enter_pressed && !custom_has_focus)
                         {
                             action = Some(true);
                         }
@@ -3922,9 +4002,14 @@ impl GlyphApp {
                     self.tabs[self.active].color = pending_color;
                 }
                 // Cancelar/cerrar/fondo and "Usar ruta" (whose name reset
-                // already happened inside the closure) discard the pending
-                // color: the tab's real color is left untouched.
+                // already happened inside the closure) discard only the
+                // name edit: color picks were already applied when made.
                 self.rename_open = false;
+                // The tab bar was already painted this frame (before the
+                // modals), and this app schedules no idle frames: without
+                // an explicit repaint the new name/color would not show
+                // until the next input/PTY event, looking unapplied.
+                ctx.request_repaint();
             } else {
                 self.rename_text = name_text;
                 self.custom_color = custom;
@@ -5197,6 +5282,23 @@ fn moved_active_index(active: usize, from: usize, to: usize) -> usize {
     }
 }
 
+/// Prefix of an autosuggestion suffix up to and including the first
+/// space after a word (fish-style Ctrl+→ acceptance), or the whole
+/// suffix when it contains no such space.
+fn accept_word_prefix(suffix: &str) -> &str {
+    let mut seen_non_space = false;
+    for (i, c) in suffix.char_indices() {
+        if c == ' ' {
+            if seen_non_space {
+                return &suffix[..=i];
+            }
+        } else {
+            seen_non_space = true;
+        }
+    }
+    suffix
+}
+
 fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) {
     if (a.row, a.col) <= (b.row, b.col) {
         (a, b)
@@ -6438,6 +6540,16 @@ mod tests {
             panic!("split");
         };
         assert!((*ratio - 0.5).abs() < 1e-6, "horizontal resize is a no-op");
+    }
+
+    #[test]
+    fn accept_word_prefix_takes_next_word() {
+        assert_eq!(accept_word_prefix("t status"), "t ");
+        assert_eq!(accept_word_prefix(" status --short"), " status ");
+        assert_eq!(accept_word_prefix(" status"), " status");
+        assert_eq!(accept_word_prefix("abc"), "abc");
+        assert_eq!(accept_word_prefix(""), "");
+        assert_eq!(accept_word_prefix("  two words"), "  two ");
     }
 
     #[test]
