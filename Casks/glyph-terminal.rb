@@ -1,6 +1,6 @@
 cask "glyph-terminal" do
-  version "0.1.20261214100341"
-  sha256 "0c6de17ed47ef1cc15c7513976c3ae6453b1af1c1a9f8feafe65cec5c41ce72a"
+  version "0.1.20261214102111"
+  sha256 "c65f85cca3ef42203963fbdc13941abd52041c48dfbd98bc21180540b6c7a2d9"
 
   url "https://github.com/Maalfer/glyph/releases/download/v#{version}/glyph-terminal-#{version}-macos-universal.dmg"
   name "Glyph Terminal"
