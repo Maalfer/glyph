@@ -1071,6 +1071,12 @@ pub struct GlyphApp {
     /// Index of the tab currently being dragged to reorder (updated as
     /// it swaps past neighbours), `None` when no tab drag is in flight.
     drag_tab_idx: Option<usize>,
+    /// Last single tab click (tab id, egui time, position) for manual
+    /// double-click detection: two quick clicks at nearly the same
+    /// spot open the tab editor; a lone click on the active tab does
+    /// nothing. Cleared when the editor opens, so a click right after
+    /// closing the modal cannot instantly reopen it.
+    last_tab_click: Option<(u64, f64, egui::Pos2)>,
     /// While dragging a tab: pointer x at grab time and the tab's slot
     /// left edge then. The dragged tab is painted following the pointer
     /// from the grab point (not just after the first swap), and its
@@ -1171,6 +1177,7 @@ impl GlyphApp {
             pending_tab_color: None,
             split_open: false,
             drag_tab_idx: None,
+            last_tab_click: None,
             drag_follow_start_pos: None,
             drag_follow_origin_left: None,
             next_tab_id: 1,
@@ -2395,6 +2402,7 @@ impl GlyphApp {
                     let mut drag_started_idx: Option<usize> = None;
                     let mut drag_stopped = false;
                     let mut tab_animating = false;
+                    let tab_click_now = ui.ctx().input(|i| i.time);
 
                     // On macOS the native traffic lights are drawn by AppKit
                     // over the top-left corner of this bar. Reserve their space
@@ -2653,21 +2661,44 @@ impl GlyphApp {
                                 if !icon_clicked && tab_resp.drag_started() {
                                     drag_tab_idx = Some(i);
                                     drag_started_idx = Some(i);
+                                    self.last_tab_click = None;
                                 }
                                 if !icon_clicked && tab_resp.drag_stopped() {
                                     drag_stopped = true;
                                 }
 
-                                if !icon_clicked {
-                                    // Triple-click also opens the editor:
-                                    // repeated clicking on a tab means the
-                                    // user is trying to double-click it.
-                                    if tab_resp.double_clicked_by(egui::PointerButton::Primary)
-                                        || tab_resp.triple_clicked_by(egui::PointerButton::Primary)
-                                    {
+                                if !icon_clicked
+                                    && tab_resp.clicked_by(egui::PointerButton::Primary)
+                                {
+                                    // Manual double-click detection (two
+                                    // quick clicks at nearly the same spot
+                                    // on the same tab). egui's built-in
+                                    // count also fires triple-clicks and
+                                    // keeps counting across a modal
+                                    // open/close, which made a single click
+                                    // on the already-active tab reopen the
+                                    // editor — too sensitive. A lone click
+                                    // just activates/focuses the tab.
+                                    let click_pos = tab_resp.interact_pointer_pos();
+                                    let is_double = match (self.last_tab_click, click_pos) {
+                                        (Some((last_id, last_time, last_pos)), Some(pos))
+                                            if last_id == tab.id
+                                                && tab_click_now - last_time <= 0.5
+                                                && pos.distance(last_pos) <= 24.0 =>
+                                        {
+                                            true
+                                        }
+                                        _ => false,
+                                    };
+                                    if is_double {
                                         rename_idx = Some(i);
-                                    } else if tab_resp.clicked_by(egui::PointerButton::Primary) {
+                                        self.last_tab_click = None;
+                                    } else {
                                         switch_to = Some(i);
+                                        if let Some(pos) = click_pos {
+                                            self.last_tab_click =
+                                                Some((tab.id, tab_click_now, pos));
+                                        }
                                     }
                                 }
                             }
