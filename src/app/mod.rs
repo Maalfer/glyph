@@ -1714,6 +1714,11 @@ impl GlyphApp {
         let border = blend_color(to_color32(self.theme.fg), panel, 0.8);
         let text = to_color32(self.theme.fg);
         let accent = to_color32(self.theme.accent);
+        // A tab double-click opens the rename modal; the bar background
+        // double-click toggles maximize. Track it so both don't fire.
+        let mut tab_double_clicked = false;
+        let mut new_tab_clicked = false;
+        let mut tab_bar_button_clicked = false;
         let bar_resp = egui::TopBottomPanel::top("tab_bar")
             .exact_height(TAB_BAR_HEIGHT)
             .frame(
@@ -1731,7 +1736,6 @@ impl GlyphApp {
                     let mut menu_split_rows = false;
                     let mut split_cols = false;
                     let mut split_rows = false;
-                    let mut new_tab_clicked = false;
                     let mut tab_state_changed = false;
                     // Drag-to-reorder state for this frame.
                     let mut tab_rects: Vec<egui::Rect> = Vec::new();
@@ -1945,6 +1949,7 @@ impl GlyphApp {
                                 if icon_resp.clicked_by(egui::PointerButton::Primary) {
                                     icon_clicked = true;
                                     close_idx = Some(i);
+                                    tab_bar_button_clicked = true;
                                 }
 
                                 // Right-click context menu on tab
@@ -2029,6 +2034,7 @@ impl GlyphApp {
                                     };
                                     if is_double {
                                         rename_idx = Some(i);
+                                        tab_double_clicked = true;
                                         self.last_tab_click = None;
                                     } else {
                                         switch_to = Some(i);
@@ -2073,6 +2079,7 @@ impl GlyphApp {
                                 .clicked_by(egui::PointerButton::Primary)
                             {
                                 new_tab_clicked = true;
+                                tab_bar_button_clicked = true;
                             }
                         });
 
@@ -2094,15 +2101,18 @@ impl GlyphApp {
 
                         if close_resp.clicked_by(egui::PointerButton::Primary) {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            tab_bar_button_clicked = true;
                         }
                         if max_resp.clicked_by(egui::PointerButton::Primary) {
                             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            tab_bar_button_clicked = true;
                         }
                         if min_resp.clicked_by(egui::PointerButton::Primary) {
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            tab_bar_button_clicked = true;
                         }
 
                         let (gear_rect, gear_resp) =
@@ -2134,6 +2144,7 @@ impl GlyphApp {
                             .clicked_by(egui::PointerButton::Primary)
                         {
                             self.show_settings = !self.show_settings;
+                            tab_bar_button_clicked = true;
                         }
                     });
 
@@ -2260,6 +2271,14 @@ impl GlyphApp {
                 .button_double_clicked(egui::PointerButton::Primary)
         });
         let wants_pointer = ctx.wants_pointer_input();
+        // Right-side window controls (gear + min/max/close) are interactive
+        // on non-macOS; don't let a double-click there trigger a bar toggle.
+        #[cfg(not(target_os = "macos"))]
+        let over_window_controls = pointer_pos
+            .map(|p| p.x >= bar_rect.right() - 206.0)
+            .unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        let over_window_controls = false;
         // Re-arm on a fresh press or when the button is up. On X11 the WM can
         // swallow the release while a _NET_WM_MOVERESIZE grab is active, so we
         // never rely on seeing the release to allow the next drag.
@@ -2269,8 +2288,16 @@ impl GlyphApp {
         if !primary_down {
             self.drag_press_pos = None;
         }
-        if in_bar && !wants_pointer {
-            if double_clicked {
+        if in_bar {
+            // Double-click maximize is only for empty bar background.
+            // Skip when a tab double-click (rename) or any bar button
+            // (close/+ /gear/window controls) was the actual target.
+            if double_clicked
+                && !tab_double_clicked
+                && !new_tab_clicked
+                && !tab_bar_button_clicked
+                && !over_window_controls
+            {
                 self.dragging_window = false;
                 self.drag_press_pos = None;
                 // macOS convention: double-clicking the title bar fills the
@@ -2285,20 +2312,22 @@ impl GlyphApp {
                     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
-            } else if fresh_press {
-                // Remember where the press started; the native drag only
-                // begins once the pointer moves, so a double-click (two quick
-                // presses without movement) still reaches egui instead of
-                // being swallowed by the OS drag grab.
-                if let Some(p) = pointer_pos {
-                    self.drag_press_pos = Some(p);
-                }
-            } else if primary_down {
-                if let (Some(start), Some(p)) = (self.drag_press_pos, pointer_pos) {
-                    if p.distance(start) >= 5.0 {
-                        self.drag_press_pos = None;
-                        self.dragging_window = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            } else if !wants_pointer {
+                if fresh_press {
+                    // Remember where the press started; the native drag only
+                    // begins once the pointer moves, so a double-click (two quick
+                    // presses without movement) still reaches egui instead of
+                    // being swallowed by the OS drag grab.
+                    if let Some(p) = pointer_pos {
+                        self.drag_press_pos = Some(p);
+                    }
+                } else if primary_down {
+                    if let (Some(start), Some(p)) = (self.drag_press_pos, pointer_pos) {
+                        if p.distance(start) >= 5.0 {
+                            self.drag_press_pos = None;
+                            self.dragging_window = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
                     }
                 }
             }
