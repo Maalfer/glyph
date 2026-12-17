@@ -79,14 +79,6 @@ struct Pane {
     /// plain navigation from a resting cursor snaps onto the character
     /// instead of trailing between letters.
     cursor_smooth_next: bool,
-    /// Animated selection highlight endpoints ((row, col) in cell units),
-    /// eased toward `sel_start`/`sel_end` each frame — the same smoothing
-    /// as the cursor. Seeded at the click cell on double/triple-click so
-    /// the highlight grows outward to the word/line; snapped to the real
-    /// selection while dragging. Display-only: copy/drag logic always
-    /// uses the exact `sel_start`/`sel_end`.
-    sel_anim_start: Option<(f32, f32)>,
-    sel_anim_end: Option<(f32, f32)>,
     /// After ↑/↓ history navigation (forwarded to the shell), resync the
     /// local `line` mirror from the terminal screen on the next render,
     /// once the shell has redrawn the recalled command.
@@ -251,8 +243,6 @@ impl Pane {
             cursor_anim_row: 0.0,
             cursor_anim_initialized: false,
             cursor_smooth_next: false,
-            sel_anim_start: None,
-            sel_anim_end: None,
             sync_line_from_screen: false,
         }
     }
@@ -1377,8 +1367,6 @@ impl GlyphApp {
         let pane = self.active_pane_mut();
         pane.sel_start = None;
         pane.sel_end = None;
-        pane.sel_anim_start = None;
-        pane.sel_anim_end = None;
         self.send_text(&payload);
         true
     }
@@ -2698,12 +2686,6 @@ impl GlyphApp {
                         if start != end || (start < line.len() && line[start].c != ' ') {
                             pane.sel_start = Some(CellPos { row: cell.row, col: start });
                             pane.sel_end = Some(CellPos { row: cell.row, col: end });
-                            // Seed the highlight animation at the clicked
-                            // cell so it grows outward to the full range.
-                            pane.sel_anim_start =
-                                Some((cell.row as f32, cell.col as f32));
-                            pane.sel_anim_end =
-                                Some((cell.row as f32, cell.col as f32));
                             if copy_on_select {
                                 let text = selected_text(
                                     &pane.term,
@@ -2725,20 +2707,12 @@ impl GlyphApp {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     pane.sel_start = Some(cell);
                     pane.sel_end = Some(cell);
-                    // Dragging snaps the highlight to the real selection
-                    // (no lag); animation is for click selection only.
-                    pane.sel_anim_start = Some((cell.row as f32, cell.col as f32));
-                    pane.sel_anim_end = Some((cell.row as f32, cell.col as f32));
                 }
             }
             if pane_resp.dragged() {
                 if let Some(pos) = pane_resp.interact_pointer_pos() {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
                     pane.sel_end = Some(cell);
-                    if let Some(s) = pane.sel_start {
-                        pane.sel_anim_start = Some((s.row as f32, s.col as f32));
-                    }
-                    pane.sel_anim_end = Some((cell.row as f32, cell.col as f32));
                 }
             }
             if pane_resp.drag_stopped() {
@@ -2811,41 +2785,18 @@ impl GlyphApp {
             }
         }
 
-        // Ease the selection highlight toward the real selection (same
-        // exponential smoothing as the cursor). Runs once per pane per
-        // frame; the display range is consumed by the highlight pass.
+        // Selection highlight range: the exact selection, normalized so the
+        // highlight always matches the copied text cell-for-cell (no easing
+        // — an animated highlight floated mid-word after double-click and
+        // never looked delimited).
         let sel_display: Option<((f32, f32), (f32, f32))> =
             match (pane.sel_start, pane.sel_end) {
                 (Some(ss), Some(se)) => {
-                    let target_start = (ss.row as f32, ss.col as f32);
-                    let target_end = (se.row as f32, se.col as f32);
-                    let mut ds = pane.sel_anim_start.unwrap_or(target_start);
-                    let mut de = pane.sel_anim_end.unwrap_or(target_end);
-                    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
-                    let t = 1.0 - (-30.0f32 * dt).exp();
-                    for (v, target) in [
-                        (&mut ds.0, target_start.0),
-                        (&mut ds.1, target_start.1),
-                        (&mut de.0, target_end.0),
-                        (&mut de.1, target_end.1),
-                    ] {
-                        *v += (target - *v) * t;
-                        if (*v - target).abs() < 0.02 {
-                            *v = target;
-                        }
-                    }
-                    pane.sel_anim_start = Some(ds);
-                    pane.sel_anim_end = Some(de);
-                    let animating = ds != target_start || de != target_end;
-                    if animating {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(16));
-                    }
-                    if (ds.0, ds.1) <= (de.0, de.1) {
-                        Some((ds, de))
-                    } else {
-                        Some((de, ds))
-                    }
+                    let (s, e) = normalize_selection(ss, se);
+                    Some((
+                        (s.row as f32, s.col as f32),
+                        (e.row as f32, e.col as f32),
+                    ))
                 }
                 _ => None,
             };
@@ -2879,7 +2830,7 @@ impl GlyphApp {
                 }
             }
 
-            // selection highlight (eased display range, fractional cols)
+            // selection highlight (exact selection range, cell-aligned)
             if let Some(((ds_row, ds_col), (de_row, de_col))) = sel_display {
                 let r0 = ds_row.floor();
                 let r1 = de_row.floor();
