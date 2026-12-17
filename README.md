@@ -106,11 +106,11 @@ Estos son los valores predeterminados:
 
 | Atajo | Acción |
 | --- | --- |
-| `Ctrl+Shift+N` | Nueva pestaña |
+| `Ctrl+Shift+T` | Nueva pestaña |
 | `Ctrl+Shift+W` | Cerrar pestaña |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Siguiente / anterior pestaña |
 | `Alt+1` … `Alt+9` | Ir a la pestaña N |
-| `Ctrl+Shift+T` | Dividir en vertical (paneles lado a lado) |
+| `Ctrl+Shift+Y` | Dividir en vertical (paneles lado a lado) |
 | `Ctrl+Shift+H` | Dividir en horizontal (paneles arriba/abajo) |
 | `Shift+←` / `Shift+→` / `Shift+↑` / `Shift+↓` | Moverse entre paneles |
 | `Ctrl+Shift+Q` | Cerrar ventana actual (panel activo) |
@@ -119,7 +119,7 @@ Estos son los valores predeterminados:
 | `Ctrl+Shift+D` | Abrir menú de división (o clic derecho en la pestaña) |
 | `Ctrl+Shift+X` | Cerrar panel activo |
 | `Ctrl+Shift+R` | Renombrar pestaña |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copiar / pegar |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` (`⌘C` / `⌘V` en macOS) | Copiar / pegar |
 | `Ctrl+,` | Abrir ajustes |
 | `Ctrl+Rueda` | Zoom (tamaño de fuente) |
 

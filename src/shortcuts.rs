@@ -140,12 +140,12 @@ impl Action {
 
     pub fn default_binding(self) -> Binding {
         match self {
-            Action::NewTab => Binding::new(Key::N, true, true, false),
+            Action::NewTab => Binding::new(Key::T, true, true, false),
             Action::CloseTab => Binding::new(Key::W, true, true, false),
             Action::NextTab => Binding::new(Key::Tab, true, false, false),
             Action::PrevTab => Binding::new(Key::Tab, true, true, false),
             Action::RenameTab => Binding::new(Key::R, true, true, false),
-            Action::SplitVertical => Binding::new(Key::T, true, true, false),
+            Action::SplitVertical => Binding::new(Key::Y, true, true, false),
             Action::SplitHorizontal => Binding::new(Key::H, true, true, false),
             Action::SplitMenu => Binding::new(Key::D, true, true, false),
             Action::ClosePane => Binding::new(Key::X, true, true, false),
@@ -384,8 +384,12 @@ mod tests {
     fn defaults_match_requested_resize_and_split_keys() {
         let s = Shortcuts::default();
         assert_eq!(
-            s.binding(Action::SplitVertical),
+            s.binding(Action::NewTab),
             Binding::new(Key::T, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::SplitVertical),
+            Binding::new(Key::Y, true, true, false)
         );
         assert_eq!(
             s.binding(Action::SplitHorizontal),
