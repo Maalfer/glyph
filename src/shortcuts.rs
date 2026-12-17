@@ -362,6 +362,26 @@ impl Shortcuts {
         }
     }
 
+    /// One-time migration for configs saved before the Ctrl+Shift+T (new
+    /// tab) / Ctrl+Shift+Y (vertical split) rebind: those versions persisted
+    /// their defaults wholesale (`Ctrl+Shift+N` / `Ctrl+Shift+T`), which
+    /// would otherwise override the new defaults forever. Only exact
+    /// old-default values are rewritten, so deliberate customizations
+    /// survive, and a binding already taken by another action wins.
+    pub fn migrate_tab_split_rebind(&mut self) {
+        let old_split = Binding::new(Key::T, true, true, false);
+        if self.binding(Action::SplitVertical) == old_split {
+            // Moves the split off Ctrl+Shift+T first so the new-tab
+            // migration below can take it without colliding.
+            let _ = self.try_set(Action::SplitVertical, Binding::new(Key::Y, true, true, false));
+        }
+        let old_tab = Binding::new(Key::N, true, true, false);
+        if self.binding(Action::NewTab) == old_tab {
+            // Only when Ctrl+Shift+T is free; a custom binding on it wins.
+            let _ = self.try_set(Action::NewTab, Binding::new(Key::T, true, true, false));
+        }
+    }
+
     /// One `shortcut.<id>=<binding>` line per action.
     pub fn config_lines(&self) -> String {
         let mut out = String::new();
@@ -402,6 +422,52 @@ mod tests {
         assert_eq!(
             s.binding(Action::ResizeDown).display(),
             "Ctrl+Shift+↓"
+        );
+    }
+
+    #[test]
+    fn migrates_stale_tab_split_rebind_defaults() {
+        // A config saved before the rebind carries the old defaults.
+        let mut s = Shortcuts::default();
+        s.apply_config("new_tab", "ctrl+shift+n");
+        s.apply_config("split_vertical", "ctrl+shift+t");
+        s.migrate_tab_split_rebind();
+        assert_eq!(
+            s.binding(Action::NewTab),
+            Binding::new(Key::T, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::SplitVertical),
+            Binding::new(Key::Y, true, true, false)
+        );
+
+        // Deliberate customizations are untouched.
+        let mut s = Shortcuts::default();
+        s.apply_config("split_vertical", "ctrl+alt+v");
+        s.apply_config("new_tab", "ctrl+alt+n");
+        s.migrate_tab_split_rebind();
+        assert_eq!(
+            s.binding(Action::SplitVertical),
+            Binding::new(Key::V, true, false, true)
+        );
+        assert_eq!(
+            s.binding(Action::NewTab),
+            Binding::new(Key::N, true, false, true)
+        );
+
+        // If another action deliberately holds Ctrl+Shift+T, new_tab keeps
+        // its old binding instead of colliding with it.
+        let mut s = Shortcuts::default();
+        s.apply_config("close_tab", "ctrl+shift+t");
+        s.apply_config("new_tab", "ctrl+shift+n");
+        s.migrate_tab_split_rebind();
+        assert_eq!(
+            s.binding(Action::NewTab),
+            Binding::new(Key::N, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::CloseTab),
+            Binding::new(Key::T, true, true, false)
         );
     }
 

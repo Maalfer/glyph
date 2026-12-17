@@ -98,6 +98,11 @@ pub(super) fn load_config() -> AppConfig {
     // "block" default. The new default is a thin bar, so migrate configs that
     // predate the marker once; an explicit choice is respected afterwards.
     let mut cursor_style_versioned = false;
+    // Shortcut configs written before the Ctrl+Shift+T (new tab) /
+    // Ctrl+Shift+Y (vertical split) rebind carry the old defaults, which
+    // would override the new ones forever. Migrated once; the version
+    // marker written on the next save keeps later re-customizations.
+    let mut shortcuts_versioned = false;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
@@ -124,6 +129,7 @@ pub(super) fn load_config() -> AppConfig {
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
             "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
             "cursor_style_version" => cursor_style_versioned = true,
+            "shortcuts_version" => shortcuts_versioned = v.trim() == "2",
             "window_width" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_width = v.clamp(400.0, 20_000.0); },
             "window_height" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_height = v.clamp(300.0, 20_000.0); },
             "window_maximized" => cfg.window_maximized = v.trim() == "true",
@@ -135,6 +141,9 @@ pub(super) fn load_config() -> AppConfig {
     }
     if !cursor_style_versioned && cfg.cursor_style == "block" {
         cfg.cursor_style = "bar".to_string();
+    }
+    if !shortcuts_versioned {
+        cfg.shortcuts.migrate_tab_split_rebind();
     }
     cfg
 }
@@ -668,7 +677,7 @@ pub(super) fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
