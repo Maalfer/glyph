@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "glyph-terminal"
-version = "0.1.20261216140843"
+version = "0.1.20261217081210"
 dependencies = [
  "anyhow",
  "eframe",
