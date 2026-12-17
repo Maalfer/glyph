@@ -1316,6 +1316,27 @@ impl GlyphApp {
         matches!((pane.sel_start, pane.sel_end), (Some(s), Some(e)) if s != e)
     }
 
+    /// Copy the active pane's selection to the system clipboard. With no
+    /// selection the clipboard is left untouched (and the status bar says so)
+    /// instead of dumping the whole scrollback, so a later paste can never
+    /// surface unrelated text.
+    fn copy_selection_to_clipboard(&mut self, ctx: &egui::Context) -> bool {
+        let text = {
+            let pane = self.active_pane();
+            match (pane.sel_start, pane.sel_end) {
+                (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
+                _ => String::new(),
+            }
+        };
+        if text.trim().is_empty() {
+            self.set_status("Nada seleccionado para copiar".to_string());
+            return false;
+        }
+        ctx.copy_text(text);
+        self.set_status("Contenido copiado".to_string());
+        true
+    }
+
     /// Delete the active pane's selection from the shell's input line by
     /// sending the equivalent editing keystrokes to the PTY (move to the
     /// selection end, then backspace over it). Returns true when the key
@@ -1437,6 +1458,10 @@ impl GlyphApp {
         let mut text_to_send = String::new();
         let mut paste_text: Option<String> = None;
         let mut copy_event = false;
+        // Ctrl+Shift+C / Ctrl+Shift+V arrive as plain key events on macOS,
+        // where egui-winit only maps Cmd+C/V to the clipboard events.
+        let mut copy_key = false;
+        let mut paste_key = false;
         // Full-screen apps (nano, vim, less, htop...) own the input:
         // forward everything, no local history/completion features.
         let in_alt_screen = self.active_pane().term.alt_screen.is_some();
@@ -1468,7 +1493,15 @@ impl GlyphApp {
                     modifiers,
                     ..
                 } => {
-                    if modifiers.ctrl && modifiers.shift && (key == Key::C || key == Key::V) {
+                    // Ctrl+Shift+C / Ctrl+Shift+V are not intercepted by
+                    // egui-winit on macOS (there only Cmd+C/V are), so handle
+                    // them here instead of letting them fall through.
+                    if modifiers.ctrl && modifiers.shift && key == Key::C {
+                        copy_key = true;
+                        continue;
+                    }
+                    if modifiers.ctrl && modifiers.shift && key == Key::V {
+                        paste_key = true;
                         continue;
                     }
                     // On Windows, Ctrl+C copies the selection when there is
@@ -1613,37 +1646,38 @@ impl GlyphApp {
         // so those Key events never reach us. Disambiguate with modifiers:
         // Ctrl+C -> ^C (SIGINT), Ctrl+Shift+C -> copy, Ctrl+X -> ^X,
         // Ctrl+V -> ^V, Ctrl+Shift+V / Shift+Insert -> paste clipboard.
+        // On macOS Cmd+C/V are the clipboard commands and plain Ctrl+C stays
+        // a key event that already reaches the PTY as ^C.
         let (ctrl_held, shift_held) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-        if copy_event && shift_held {
-            let pane = self.active_pane();
-            let text = match (pane.sel_start, pane.sel_end) {
-                (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
-                _ => screen_to_text(&pane.term),
-            };
-            ctx.copy_text(text);
-            self.set_status("Contenido copiado".to_string());
-        } else if copy_event {
+        let wants_copy = copy_key
+            || (copy_event
+                && copy_event_is_copy(
+                    cfg!(target_os = "macos"),
+                    cfg!(windows),
+                    ctrl_held,
+                    shift_held,
+                    self.pane_has_selection(),
+                ));
+        if wants_copy {
+            self.copy_selection_to_clipboard(ctx);
+        } else if copy_event && ctrl_held && !text_to_send.contains('\u{03}') {
             // In a terminal, plain Ctrl+C must send SIGINT (ETX, 0x03), not copy.
-            if ctrl_held && !text_to_send.contains('\u{03}') {
-                // Windows Terminal convention: with an active selection,
-                // Ctrl+C copies instead of interrupting.
-                if cfg!(windows) && self.pane_has_selection() {
-                    let pane = self.active_pane();
-                    let text = selected_text(
-                        &pane.term,
-                        pane.sel_start.unwrap(),
-                        pane.sel_end.unwrap(),
-                    );
-                    ctx.copy_text(text);
-                    self.set_status("Selección copiada".to_string());
-                } else {
-                    text_to_send.push('\u{03}');
-                }
+            text_to_send.push('\u{03}');
+        }
+
+        // Ctrl+Shift+V on macOS: egui-winit does not produce Event::Paste for
+        // it, so read the system clipboard directly (same helper the context
+        // menu uses).
+        if paste_key {
+            if let Some(text) = read_clipboard_text() {
+                paste_text = Some(text);
+            } else {
+                self.set_status("No se pudo leer el portapapeles".to_string());
             }
         }
 
         if let Some(text) = paste_text {
-            if ctrl_held && !shift_held && !cfg!(windows) {
+            if !paste_key && ctrl_held && !shift_held && !cfg!(windows) {
                 // Unix convention: plain Ctrl+V must reach the app as ^V
                 // (nano: page down). On Windows it pastes (Windows Terminal
                 // convention).
@@ -3122,9 +3156,13 @@ impl GlyphApp {
             if ctx_copy {
                 let text = match (pane.sel_start, pane.sel_end) {
                     (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
-                    _ => screen_to_text(&pane.term),
+                    _ => String::new(),
                 };
-                out.copy_text = Some(text);
+                if text.trim().is_empty() {
+                    out.status = Some("Nada seleccionado para copiar".to_string());
+                } else {
+                    out.copy_text = Some(text);
+                }
             }
             if ctx_paste {
                 if let Some(text) = read_clipboard_text() {
@@ -4799,31 +4837,25 @@ fn read_clipboard_text() -> Option<String> {
     None
 }
 
-fn screen_to_text(term: &Terminal) -> String {
-    let mut out = String::new();
-    for line in term.scrollback.iter() {
-        let mut s = String::new();
-        for cell in line.iter() {
-            cell.push_text(&mut s);
-        }
-        while s.ends_with(' ') {
-            s.pop();
-        }
-        out.push_str(&s);
-        out.push('\n');
+/// Whether an `egui::Event::Copy` command should copy the selection instead
+/// of sending SIGINT.
+///
+/// On macOS egui-winit only emits `Event::Copy` for Cmd+C (plain Ctrl+C stays
+/// a key event that reaches the PTY as `^C`), so it is always a copy. On
+/// Windows/Linux both Ctrl+C and Ctrl+Shift+C become `Event::Copy`; only the
+/// Shift variant copies (plus Windows Terminal's Ctrl+C-with-selection
+/// convention and the dedicated Copy key, which carries no Ctrl).
+fn copy_event_is_copy(
+    is_mac: bool,
+    is_windows: bool,
+    ctrl: bool,
+    shift: bool,
+    has_selection: bool,
+) -> bool {
+    if is_mac || shift || !ctrl {
+        return true;
     }
-    for line in term.screen.iter() {
-        let mut s = String::new();
-        for cell in line.iter() {
-            cell.push_text(&mut s);
-        }
-        while s.ends_with(' ') {
-            s.pop();
-        }
-        out.push_str(&s);
-        out.push('\n');
-    }
-    out
+    is_windows && has_selection
 }
 
 /// Keys that need terminal escape sequences instead of printable text.
@@ -5889,6 +5921,7 @@ fn tab_number_shortcut_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::config::{bash_integration, zsh_integration};
     use crate::terminal::Terminal;
 
     #[test]
@@ -6120,6 +6153,23 @@ mod tests {
         t.advance_bytes(b"hello\r\nworld");
         let text = selected_text(&t, CellPos { row: 0, col: 1 }, CellPos { row: 1, col: 2 });
         assert_eq!(text, "ello\nwor");
+    }
+
+    #[test]
+    fn copy_event_maps_cmd_c_on_macos_and_ctrl_shift_c_elsewhere() {
+        // macOS: Cmd+C is always a copy (plain Ctrl+C never becomes Event::Copy).
+        assert!(copy_event_is_copy(true, false, false, false, false));
+        assert!(copy_event_is_copy(true, false, false, false, true));
+        // Linux/Windows Ctrl+Shift+C copies.
+        assert!(copy_event_is_copy(false, false, true, true, false));
+        assert!(copy_event_is_copy(false, true, true, true, false));
+        // Dedicated Copy key (no Ctrl) copies.
+        assert!(copy_event_is_copy(false, false, false, false, false));
+        // Plain Ctrl+C sends SIGINT, except Windows with an active selection.
+        assert!(!copy_event_is_copy(false, false, true, false, false));
+        assert!(!copy_event_is_copy(false, false, true, false, true));
+        assert!(!copy_event_is_copy(false, true, true, false, false));
+        assert!(copy_event_is_copy(false, true, true, false, true));
     }
 
     #[test]

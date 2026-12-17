@@ -598,7 +598,7 @@ pub(super) fn login_profile_snippet() -> &'static str {
     }
 }
 
-fn zsh_integration(colors: &PromptColors, style: &str) -> String {
+pub(super) fn zsh_integration(colors: &PromptColors, style: &str) -> String {
     let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
     let inject = |template: &str| -> String {
         let mut out = template.to_string();
@@ -627,7 +627,7 @@ fn zsh_integration(colors: &PromptColors, style: &str) -> String {
     format!("{}\n{}", inject(ZSH_SHARED), inject(body))
 }
 
-fn bash_integration(colors: &PromptColors, style: &str) -> String {
+pub(super) fn bash_integration(colors: &PromptColors, style: &str) -> String {
     let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
     let inject = |template: &str| -> String {
         let mut out = template.to_string();
