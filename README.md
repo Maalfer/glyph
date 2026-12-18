@@ -32,6 +32,7 @@
 - **Temas** — Dracula, Nord, Monokai, Solarized, tema claro y más, con selector visual integrado.
 - **Atajos de teclado** — todo lo importante a un Ctrl+Shift de distancia (ver la tabla de atajos más abajo).
 - **Soporte de ratón para TUIs** — funciona a la perfección con herramientas como *opencode* o *claude code*.
+- **Apertura de enlaces** — ⌘/Ctrl+clic sobre una URL la abre en el navegador.
 - **Seguro por diseño** — **no guarda contraseñas ni secrets en el historial**.
 
 ## Capturas

@@ -142,6 +142,9 @@ pub(super) fn load_config() -> AppConfig {
     if !cursor_style_versioned && cfg.cursor_style == "block" {
         cfg.cursor_style = "bar".to_string();
     }
+    // Resolve duplicate combos from hand-edited configs before the
+    // version migration (which itself applies only collision-safe rebinds).
+    cfg.shortcuts.dedupe_bindings();
     if !shortcuts_versioned {
         cfg.shortcuts.migrate_tab_split_rebind();
     }

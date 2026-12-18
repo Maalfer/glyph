@@ -1267,13 +1267,19 @@ impl<'a> Perform for Performer<'a> {
                     if let Ok(uri) = std::str::from_utf8(uri_bytes) {
                         if uri.is_empty() {
                             self.t.current_hyperlink = 0;
+                        } else if let Some(pos) =
+                            self.t.hyperlinks.iter().position(|u| u == uri)
+                        {
+                            // Known URI: always resolvable, capacity aside.
+                            self.t.current_hyperlink = (pos + 1) as u16;
                         } else if self.t.hyperlinks.len() < 4096 {
-                            if let Some(pos) = self.t.hyperlinks.iter().position(|u| u == uri) {
-                                self.t.current_hyperlink = (pos + 1) as u16;
-                            } else {
-                                self.t.hyperlinks.push(uri.to_string());
-                                self.t.current_hyperlink = self.t.hyperlinks.len() as u16;
-                            }
+                            self.t.hyperlinks.push(uri.to_string());
+                            self.t.current_hyperlink = self.t.hyperlinks.len() as u16;
+                        } else {
+                            // Table full and the URI is new: print the cells
+                            // unlinked instead of misattributing the previous
+                            // hyperlink id to them.
+                            self.t.current_hyperlink = 0;
                         }
                     }
                 } else {
@@ -1451,6 +1457,9 @@ impl<'a> Perform for Performer<'a> {
                         for r in 0..self.t.rows {
                             self.t.screen[r] = self.t.erase_line();
                         }
+                        // The cleared screen is the live view: return there
+                        // even if the user was scrolled up in the history.
+                        self.t.scroll_offset = 0;
                         if mode == 3 {
                             self.t.scrollback.clear();
                         }
@@ -1572,7 +1581,10 @@ impl<'a> Perform for Performer<'a> {
                 if intermediates.is_empty() {
                     let top = p(0, 1).saturating_sub(1);
                     let bottom = p(1, self.t.rows).saturating_sub(1).min(self.t.rows - 1);
-                    if top < bottom {
+                    // top == bottom is a valid 1-line region (some TUIs/
+                    // progress UIs use it). Rejecting it made LF inside the
+                    // region scroll the whole screen instead.
+                    if top <= bottom {
                         self.t.scroll_top = top;
                         self.t.scroll_bottom = bottom;
                     }
@@ -1900,14 +1912,17 @@ impl<'a> Perform for Performer<'a> {
 
 impl<'a> Performer<'a> {
     fn parse_extended_color(sub: &[u16]) -> Option<Color> {
+        // Parameters above the representable range are clamped (u16 -> u8
+        // truncation turned 38;5;256 into color 0).
+        let clamp = |v: u16| -> u8 { v.min(255) as u8 };
         match sub.first().copied() {
-            Some(5) => sub.get(1).map(|&n| ansi_color(n as u8)),
+            Some(5) => sub.get(1).map(|&n| ansi_color(clamp(n))),
             Some(2) => {
                 // Colon form may include colorspace ID: [2, cs, r, g, b] or [2, r, g, b]
                 if sub.len() >= 5 {
-                    Some(Color::rgb(sub[2] as u8, sub[3] as u8, sub[4] as u8))
+                    Some(Color::rgb(clamp(sub[2]), clamp(sub[3]), clamp(sub[4])))
                 } else if sub.len() >= 4 {
-                    Some(Color::rgb(sub[1] as u8, sub[2] as u8, sub[3] as u8))
+                    Some(Color::rgb(clamp(sub[1]), clamp(sub[2]), clamp(sub[3])))
                 } else {
                     None
                 }
@@ -2031,7 +2046,9 @@ impl<'a> Performer<'a> {
 }
 
 /// Parses an OSC 7 `file://` URI into a native filesystem path.
-/// `file:///C:/Users/x` -> `C:\Users\x`, `file://host/share/x` -> `\\host\share\x`.
+/// Windows: `file:///C:/Users/x` -> `C:\Users\x`, `file://host/share/x` ->
+/// `\\host\share\x`. Unix: POSIX separators are preserved (`file:///a/b` ->
+/// `/a/b`, `localhost` authority accepted, remote authorities rejected).
 fn parse_file_uri(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let idx = rest.find('/')?;
@@ -2041,14 +2058,28 @@ fn parse_file_uri(uri: &str) -> Option<String> {
     if body.is_empty() {
         return None;
     }
-    let converted = if host.is_empty() || (body.len() >= 2 && body.as_bytes()[1] == b':') {
-        // Local drive path (C:/Users/x), with or without an authority
-        body.to_string()
-    } else {
-        // UNC path: file://server/share/x -> \\server\share\x
-        format!("\\\\{host}\\{body}")
-    };
-    Some(converted.replace('/', "\\"))
+    #[cfg(windows)]
+    {
+        let converted = if host.is_empty() || (body.len() >= 2 && body.as_bytes()[1] == b':') {
+            // Local drive path (C:/Users/x), with or without an authority
+            body.to_string()
+        } else {
+            // UNC path: file://server/share/x -> \\server\share\x
+            format!("\\\\{host}\\{body}")
+        };
+        Some(converted.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        // POSIX paths pass through with their separators intact. A remote
+        // authority (file://server/share/x) is not a local directory, so it
+        // reports None and the previous cwd is kept.
+        if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+            Some(format!("/{body}"))
+        } else {
+            None
+        }
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -2169,11 +2200,27 @@ mod tests {
     #[test]
     fn osc7_file_uri_sets_cwd() {
         let mut t = Terminal::new(10, 3);
-        t.advance_bytes(b"\x1b]7;file:///C:/Users/mario%20t%C3%BA\x07");
-        assert_eq!(t.cwd().as_deref(), Some("C:\\Users\\mario tú"));
-        // UNC: file://server/share/x
-        t.advance_bytes(b"\x1b]7;file://server/share/x\x1b\\");
-        assert_eq!(t.cwd().as_deref(), Some("\\\\server\\share\\x"));
+        #[cfg(windows)]
+        {
+            t.advance_bytes(b"\x1b]7;file:///C:/Users/mario%20t%C3%BA\x07");
+            assert_eq!(t.cwd().as_deref(), Some("C:\\Users\\mario tú"));
+            // UNC: file://server/share/x
+            t.advance_bytes(b"\x1b]7;file://server/share/x\x1b\\");
+            assert_eq!(t.cwd().as_deref(), Some("\\\\server\\share\\x"));
+        }
+        #[cfg(not(windows))]
+        {
+            // POSIX separators are preserved (they were being mangled to
+            // backslashes, which broke cwd inheritance on macOS/Linux).
+            t.advance_bytes(b"\x1b]7;file:///Users/mario%20t%C3%BA\x07");
+            assert_eq!(t.cwd().as_deref(), Some("/Users/mario tú"));
+            // localhost authority is treated as local
+            t.advance_bytes(b"\x1b]7;file://localhost/tmp/x\x1b\\");
+            assert_eq!(t.cwd().as_deref(), Some("/tmp/x"));
+            // Remote authority: not a local directory, cwd is kept as-is
+            t.advance_bytes(b"\x1b]7;file://server/share/x\x07");
+            assert_eq!(t.cwd().as_deref(), Some("/tmp/x"));
+        }
     }
 
     #[test]
@@ -2185,18 +2232,33 @@ mod tests {
 
     #[test]
     fn file_uri_parsing() {
-        assert_eq!(
-            parse_file_uri("file:///C:/Users/x"),
-            Some("C:\\Users\\x".to_string())
-        );
-        assert_eq!(
-            parse_file_uri("file://DESKTOP/C:/Users/x"),
-            Some("C:\\Users\\x".to_string())
-        );
-        assert_eq!(
-            parse_file_uri("file://server/share/x"),
-            Some("\\\\server\\share\\x".to_string())
-        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                parse_file_uri("file:///C:/Users/x"),
+                Some("C:\\Users\\x".to_string())
+            );
+            assert_eq!(
+                parse_file_uri("file://DESKTOP/C:/Users/x"),
+                Some("C:\\Users\\x".to_string())
+            );
+            assert_eq!(
+                parse_file_uri("file://server/share/x"),
+                Some("\\\\server\\share\\x".to_string())
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                parse_file_uri("file:///Users/x"),
+                Some("/Users/x".to_string())
+            );
+            assert_eq!(
+                parse_file_uri("file://localhost/Users/x"),
+                Some("/Users/x".to_string())
+            );
+            assert_eq!(parse_file_uri("file://server/share/x"), None);
+        }
         assert_eq!(parse_file_uri("http://example.com/x"), None);
         assert_eq!(parse_file_uri("file:///"), None);
     }
@@ -2608,5 +2670,37 @@ mod tests {
         t.advance_bytes(b"\x1b]133;C\x07out");
         let lines = t.visible_lines();
         assert!(!lines[0].0[14].prompt);
+    }
+
+    #[test]
+    fn ed3_clears_scrollback_and_returns_to_live_view() {
+        let mut t = Terminal::new(10, 3);
+        for i in 0..20 {
+            let line = format!("line{i}\r\n");
+            t.advance_bytes(line.as_bytes());
+        }
+        // Scroll up into the history, then let an app send ED 3 ("clear"
+        // with scrollback erase): the cleared screen is the live view, so
+        // the scroll offset must reset or the viewport renders blanks.
+        t.scroll_view_up(2);
+        assert!(t.scroll_offset > 0);
+        t.advance_bytes(b"\x1b[3J");
+        assert!(t.scrollback.is_empty());
+        assert_eq!(t.scroll_offset, 0);
+    }
+
+    #[test]
+    fn decstbm_accepts_one_row_region() {
+        let mut t = Terminal::new(10, 5);
+        t.advance_bytes(b"\x1b[3;3r");
+        assert_eq!(t.scroll_top, 2);
+        assert_eq!(t.scroll_bottom, 2);
+        // LF at the bottom of a 1-line region scrolls just that row; with
+        // the region rejected the LF scrolled the whole screen instead.
+        t.advance_bytes(b"\x1b[3;3Hx\r\ny");
+        assert!(t.screen[0].iter().all(|c| c.c == ' '));
+        assert!(t.screen[3].iter().all(|c| c.c == ' '));
+        assert_eq!(t.screen[2][0].c, 'y');
+        assert_eq!(t.cursor.row, 2);
     }
 }

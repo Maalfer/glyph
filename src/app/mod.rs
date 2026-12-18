@@ -397,7 +397,12 @@ impl Tab {
         }
         self.panes.retain(|p| p.id != id);
         if !self.panes.iter().any(|p| p.id == self.active_pane_id) {
-            self.active_pane_id = self.panes[0].id;
+            // Removing the last pane empties the tab (its shell exited and
+            // drain_ptys drops the whole tab right after this call). Indexing
+            // `panes[0]` here panicked — guard it instead.
+            if let Some(first) = self.panes.first() {
+                self.active_pane_id = first.id;
+            }
         }
     }
 
@@ -414,6 +419,9 @@ pub struct GlyphApp {
     font_size: f32,
     cell_w: f32,
     cell_h: f32,
+    /// Font size the cached cell metrics were measured with, so the layout
+    /// work in measure_cell is skipped when the size hasn't changed.
+    cell_font_size: Option<f32>,
     theme: Theme,
     themes: Vec<Theme>,
     startup_dir: String,
@@ -527,6 +535,7 @@ impl GlyphApp {
             font_size: cfg.font_size,
             cell_w: 0.0,
             cell_h: 0.0,
+            cell_font_size: None,
             theme,
             themes,
             startup_dir: cfg.startup_dir.clone(),
@@ -677,6 +686,7 @@ impl GlyphApp {
             Some(self.shell_command.trim().to_string())
         };
         let cwd = if cwd.is_some() { cwd } else if self.startup_dir.trim().is_empty() { None } else { Some(self.startup_dir.trim().to_string()) };
+        let cwd_for_cache = cwd.clone();
         match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
             Ok(pty) => {
                 let theme = self.theme.clone();
@@ -699,6 +709,9 @@ impl GlyphApp {
                     &theme,
                     history,
                 ));
+                // Seed the cwd cache with the spawn resolution (same reasoning
+                // as in new_tab) so the title never shows a stale directory.
+                self.tabs[self.active].panes.last_mut().unwrap().cwd_cache = cwd_for_cache;
                 self.tabs[self.active].active_pane_id = new_id;
                 let pane = self.tabs[self.active].panes.last().unwrap();
                 self.wire_pty_wake(&pane.pty);
@@ -889,7 +902,11 @@ impl GlyphApp {
                 let mut tab = Tab::new(pty, cols, rows, &self.theme, index, tab_id);
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 tab.new_tab_title_pending = true;
-                tab.initial_cwd = initial_cwd;
+                tab.initial_cwd = initial_cwd.clone();
+                // Seed the pane's cwd cache with the spawn-time resolution so
+                // the tab title is correct on the first frame instead of
+                // waiting for the 500 ms throttle to re-run lsof.
+                tab.panes[0].cwd_cache = initial_cwd;
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.refresh_tab_titles();
@@ -991,6 +1008,12 @@ impl GlyphApp {
     }
 
     fn drain_ptys(&mut self) -> bool {
+        // The window-closing path (Close viewport command) can let one more
+        // frame run after every tab was removed in a previous call — guard
+        // the empty state instead of indexing `self.tabs[self.active]`.
+        if self.tabs.is_empty() {
+            return false;
+        }
         let mut dead = Vec::new();
         let mut dead_panes: Vec<usize> = Vec::new();
         let mut got_output = false;
@@ -2473,9 +2496,9 @@ impl GlyphApp {
                         border_dim,
                     );
                 }
-                // Keep the fresh rects for the file-drop handler of the next
-                // frame (drops must reach the pane under the cursor).
-                self.pane_rects = pane_rects.clone();
+                // Fresh rects for the file-drop handler of the next frame
+                // (drops must reach the pane under the cursor). Assigned
+                // after the render loop below to avoid cloning per frame.
                 self.pane_rects_tab = Some(self.active);
 
                 // 2) Render de cada panel
@@ -2506,15 +2529,18 @@ impl GlyphApp {
                         statuses.push(st);
                     }
                 }
+                self.pane_rects = pane_rects;
 
                 // 3) Drag & drop de archivos: overlay de feedback mientras un
                 // archivo (o varios) del sistema operativo sobrevuela la
                 // terminal; la inserción real la hace handle_file_drop.
                 let overlays_open =
                     self.show_settings || self.rename_open || self.split_open;
-                let hovered_files: Vec<egui::HoveredFile> =
-                    ui.input(|i| i.raw.hovered_files.clone());
-                if !hovered_files.is_empty() && !overlays_open {
+                // Gate on emptiness first: the common frame has no hovered
+                // files and must not clone the Vec at all.
+                let has_hovered_files = ui.input(|i| !i.raw.hovered_files.is_empty());
+                if has_hovered_files && !overlays_open {
+                    let hovered_files = ui.input(|i| i.raw.hovered_files.clone());
                     let count = hovered_files.len();
                     let tint = Color32::from_rgba_unmultiplied(
                         accent.r(),
@@ -3829,7 +3855,7 @@ impl GlyphApp {
         settings_section(ui, "Tamaño de fuente", c, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("A-").clicked() {
-                    self.font_size = (self.font_size - 1.0).max(9.0);
+                    self.font_size = (self.font_size - 1.0).max(8.0);
                     self.save_settings();
                     ui.ctx().request_repaint();
                 }
@@ -3839,7 +3865,7 @@ impl GlyphApp {
                         .strong(),
                 );
                 if ui.button("A+").clicked() {
-                    self.font_size = (self.font_size + 1.0).min(28.0);
+                    self.font_size = (self.font_size + 1.0).min(32.0);
                     self.save_settings();
                     ui.ctx().request_repaint();
                 }
@@ -4392,12 +4418,18 @@ impl GlyphApp {
     }
 
     fn measure_cell(&mut self, ui: &egui::Ui) {
+        // Cell metrics only depend on the font size: skip the layout work on
+        // frames where it hasn't changed (this runs every frame).
+        if self.cell_font_size == Some(self.font_size) {
+            return;
+        }
         let font_id = FontId::monospace(self.font_size);
         let galley = ui
             .painter()
             .layout_no_wrap("M".to_string(), font_id.clone(), Color32::WHITE);
         self.cell_w = galley.rect.width().max(1.0);
         self.cell_h = (galley.rect.height() + 2.0).max(1.0);
+        self.cell_font_size = Some(self.font_size);
     }
 }
 

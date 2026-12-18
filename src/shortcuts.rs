@@ -362,6 +362,23 @@ impl Shortcuts {
         }
     }
 
+    /// Resolve duplicate bindings after loading a config: the first action
+    /// (in display order) keeps the combination and the others fall back to
+    /// their defaults. Per-line rejection is not possible — a line can
+    /// legitimately collide with another action's *default* and win once
+    /// that action's own rebind line is applied later.
+    pub fn dedupe_bindings(&mut self) {
+        let mut seen: Vec<Binding> = Vec::new();
+        for action in ACTIONS {
+            let binding = self.binding(action);
+            if seen.contains(&binding) {
+                self.reset(action);
+            } else {
+                seen.push(binding);
+            }
+        }
+    }
+
     /// One-time migration for configs saved before the Ctrl+Shift+T (new
     /// tab) / Ctrl+Shift+Y (vertical split) rebind: those versions persisted
     /// their defaults wholesale (`Ctrl+Shift+N` / `Ctrl+Shift+T`), which
@@ -600,5 +617,38 @@ mod tests {
                 ..Modifiers::NONE
             }
         ));
+    }
+
+    #[test]
+    fn dedupe_bindings_resolves_hand_edited_duplicates() {
+        // A hand-edited config binding two actions to one combination must
+        // not fire both on every keystroke: the first action keeps it and
+        // the other falls back to its default.
+        let mut s = Shortcuts::default();
+        s.apply_config("new_tab", "ctrl+alt+k");
+        s.apply_config("close_tab", "ctrl+alt+k");
+        s.dedupe_bindings();
+        assert_eq!(
+            s.binding(Action::NewTab),
+            Binding::new(Key::K, true, false, true)
+        );
+        assert_eq!(
+            s.binding(Action::CloseTab),
+            Action::CloseTab.default_binding()
+        );
+        // Legitimate rebinds that pass through another action's default are
+        // untouched (final state has no duplicates).
+        let mut s = Shortcuts::default();
+        s.apply_config("close_tab", "ctrl+shift+t");
+        s.apply_config("new_tab", "ctrl+shift+n");
+        s.dedupe_bindings();
+        assert_eq!(
+            s.binding(Action::CloseTab),
+            Binding::new(Key::T, true, true, false)
+        );
+        assert_eq!(
+            s.binding(Action::NewTab),
+            Binding::new(Key::N, true, true, false)
+        );
     }
 }
