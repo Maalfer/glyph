@@ -272,40 +272,6 @@ impl PtyHandle {
         }
     }
 
-    /// Returns true if a foreground child process (different PGID from the shell) owns the TTY.
-    pub fn has_foreground_child(&self) -> bool {
-        let Some(pid) = self.child_pid else {
-            return false;
-        };
-        // Validate pid is within reasonable range to prevent path traversal
-        if pid == 0 || pid > 4_194_304 {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                return false;
-            };
-            let Some(rparen) = stat.rfind(')') else {
-                return false;
-            };
-            let rest = stat[rparen + 1..].trim_start();
-            let mut fields = rest.split_whitespace();
-            // After "(comm)": 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr, 5=tpgid
-            let pgrp = fields.nth(2).and_then(|s| s.parse::<i32>().ok());
-            let tpgid = fields.nth(2).and_then(|s| s.parse::<i32>().ok());
-            if let (Some(pgrp), Some(tpgid)) = (pgrp, tpgid) {
-                return tpgid > 0 && tpgid != pgrp;
-            }
-            false
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = pid;
-            false
-        }
-    }
-
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
         self.writer
             .write_all(data)

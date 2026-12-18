@@ -20,17 +20,34 @@ use config::{
     PromptColors, SettingsTab, CURSOR_STYLES, PROMPT_STYLES,
 };
 
-const PANEL: Color32 = Color32::from_rgb(0x12, 0x14, 0x1c);
-const PANEL_2: Color32 = Color32::from_rgb(0x18, 0x1b, 0x24);
-const BORDER: Color32 = Color32::from_rgb(0x2d, 0x31, 0x40);
 const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
-const MUTED: Color32 = Color32::from_rgb(0x8a, 0x93, 0x9e);
 const SUGGESTION: Color32 = Color32::from_rgb(0x5d, 0x64, 0x75);
-const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x6d, 0xff);
 
 /// Height of the custom tab/window bar. Kept compact to match the macOS
 /// title bar feel across all platforms.
 const TAB_BAR_HEIGHT: f32 = 38.0;
+
+/// Settings dialog layout: a fixed-size modal with the category sidebar on
+/// the left and the selected page on the right. Keeping the dialog size
+/// constant means new settings never stretch it; the pages scroll instead.
+const SETTINGS_MODAL_SIZE: egui::Vec2 = egui::Vec2::new(780.0, 540.0);
+/// Lower bound for the dialog when the window is too small for the full size.
+const SETTINGS_MODAL_MIN_SIZE: egui::Vec2 = egui::Vec2::new(420.0, 340.0);
+/// Sidebar column width inside the settings dialog.
+const SETTINGS_SIDEBAR_WIDTH: f32 = 172.0;
+/// Vertical space taken by the dialog title row (incl. the spacing below it).
+const SETTINGS_HEADER_RESERVE: f32 = 30.0;
+/// Vertical space taken by the dialog footer (spacing + separator + row).
+const SETTINGS_FOOTER_RESERVE: f32 = 42.0;
+/// Sidebar entries of the settings dialog, in display order. Adding a new
+/// category only needs a new `SettingsTab` variant and one entry here.
+const SETTINGS_CATEGORIES: [(SettingsTab, Icon, &str); 5] = [
+    (SettingsTab::Temas, Icon::Palette, "Temas"),
+    (SettingsTab::Apariencia, Icon::Sliders, "Apariencia"),
+    (SettingsTab::Configuracion, Icon::Gear, "Configuración"),
+    (SettingsTab::Atajos, Icon::Keyboard, "Atajos"),
+    (SettingsTab::Ayuda, Icon::Help, "Ayuda"),
+];
 
 /// Horizontal space reserved on macOS for the native close/minimize/zoom
 /// buttons, which AppKit draws over our content view.
@@ -83,6 +100,11 @@ struct Pane {
     /// local `line` mirror from the terminal screen on the next render,
     /// once the shell has redrawn the recalled command.
     sync_line_from_screen: bool,
+    /// Cached PTY-level working directory and when it was last resolved.
+    /// Resolving spawns a subprocess (lsof on macOS), so refresh_tab_titles
+    /// throttles it instead of calling it every frame.
+    cwd_cache: Option<String>,
+    cwd_checked_at: std::time::Instant,
 }
 
 /// Binary layout tree of panes inside a tab (split panes).
@@ -222,10 +244,6 @@ impl Pane {
                 || (self.cursor_anim_row - self.term.cursor.row as f32).abs() > 0.02)
     }
 
-    fn new(id: usize, pty: PtyHandle, cols: usize, rows: usize, theme: &Theme) -> Self {
-        Self::new_with_history(id, pty, cols, rows, theme, VecDeque::new())
-    }
-
     fn new_with_history(
         id: usize,
         pty: PtyHandle,
@@ -255,6 +273,8 @@ impl Pane {
             cursor_anim_initialized: false,
             cursor_smooth_next: false,
             sync_line_from_screen: false,
+            cwd_cache: None,
+            cwd_checked_at: std::time::Instant::now(),
         }
     }
     fn push_input(&mut self, text: &str) {
@@ -628,10 +648,6 @@ impl GlyphApp {
         &self.tabs[self.active]
     }
 
-    fn active_tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
-    }
-
     fn active_pane(&self) -> &Pane {
         self.tabs[self.active].active_pane()
     }
@@ -888,12 +904,25 @@ impl GlyphApp {
             if tab.custom_title.is_some() {
                 continue;
             }
-            let cwd = tab
-                .active_pane()
-                .pty
-                .cwd()
-                .or_else(|| tab.active_pane().term.cwd());
-            let fallback = tab.active_pane().term.title.clone();
+            // The OSC-reported cwd (Windows PowerShell hook) is cheap and
+            // always fresh. The PTY-level fallback (lsof on macOS) spawns a
+            // subprocess on the UI thread, so it is cached per pane and
+            // re-resolved at most every 500 ms — otherwise output bursts
+            // (60 FPS frames) would spawn dozens of lsof per second.
+            let (cwd, fallback) = {
+                let pane = tab.active_pane_mut();
+                let cwd = match pane.term.cwd() {
+                    Some(cwd) => Some(cwd),
+                    None => {
+                        if pane.cwd_checked_at.elapsed() >= std::time::Duration::from_millis(500) {
+                            pane.cwd_cache = pane.pty.cwd();
+                            pane.cwd_checked_at = std::time::Instant::now();
+                        }
+                        pane.cwd_cache.clone()
+                    }
+                };
+                (cwd, pane.term.title.clone())
+            };
             tab.title = resolve_tab_title(
                 &mut tab.new_tab_title_pending,
                 &mut tab.initial_cwd,
@@ -1025,7 +1054,13 @@ impl GlyphApp {
             self.set_status("Un proceso de pestaña/panel terminó".to_string());
         }
         self.pty_activity = got_output;
-        self.refresh_tab_titles();
+        // Titles can only change when the shell emits something (OSC 7/9;9
+        // cwd reports, OSC 0/2 titles, a new prompt). Refreshing every frame
+        // was expensive: the PTY-level fallback spawns a subprocess (lsof on
+        // macOS), so it must never run on idle or keystroke frames.
+        if got_output {
+            self.refresh_tab_titles();
+        }
         self.active_pane_mut().update_suggestion();
         true
     }
@@ -1169,67 +1204,22 @@ impl GlyphApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        let input = ctx.input(|i| i.clone());
         if self.show_settings || self.rename_open || self.split_open {
             return;
         }
-        let shortcuts = self.shortcuts.clone();
-
-        if shortcuts.pressed(Action::NewTab, &input) {
-            self.new_tab();
-        }
-        if shortcuts.pressed(Action::CloseTab, &input) {
-            self.close_tab();
-        }
-        if shortcuts.pressed(Action::SplitVertical, &input) {
-            self.split_active_pane(true);
-        }
-        if shortcuts.pressed(Action::SplitHorizontal, &input) {
-            self.split_active_pane(false);
-        }
-        if shortcuts.pressed(Action::SplitMenu, &input) {
-            self.split_open = true;
-        }
-        if shortcuts.pressed(Action::ClosePane, &input) {
-            self.close_active_pane();
-        }
-        if shortcuts.pressed(Action::CloseWindow, &input) {
-            self.close_active_pane();
-        }
-        for action in [
-            Action::FocusLeft,
-            Action::FocusRight,
-            Action::FocusUp,
-            Action::FocusDown,
-        ] {
-            if shortcuts.pressed(action, &input) {
-                self.focus_pane(action, ctx);
+        // Evaluate all shortcuts inside the input closure and act afterwards:
+        // cloning the whole InputState (events, pointer state, …) every frame
+        // was one of the largest per-frame allocations.
+        let mut pressed: Vec<Action> = Vec::new();
+        let mut ctrl_plus = false;
+        let mut f11 = false;
+        ctx.input(|i| {
+            for action in crate::shortcuts::ACTIONS {
+                if self.shortcuts.pressed(action, i) {
+                    pressed.push(action);
+                }
             }
-        }
-        if shortcuts.pressed(Action::RenameTab, &input) {
-            let active = self.active;
-            self.open_tab_edit_modal(active);
-        }
-        for action in [
-            Action::ResizeLeft,
-            Action::ResizeRight,
-            Action::ResizeUp,
-            Action::ResizeDown,
-        ] {
-            if shortcuts.pressed(action, &input) {
-                self.resize_active_pane(action, ctx);
-            }
-        }
-        if shortcuts.pressed(Action::NextTab, &input) && self.tabs.len() > 1 {
-            self.active = (self.active + 1) % self.tabs.len();
-            ctx.request_repaint();
-        }
-        if shortcuts.pressed(Action::PrevTab, &input) && self.tabs.len() > 1 {
-            self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
-            ctx.request_repaint();
-        }
-        if shortcuts.pressed(Action::ZoomIn, &input)
-            || input.events.iter().any(|ev| {
+            ctrl_plus = i.events.iter().any(|ev| {
                 matches!(
                     ev,
                     egui::Event::Key {
@@ -1239,28 +1229,71 @@ impl GlyphApp {
                         ..
                     } if modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd
                 )
-            })
-        {
+            });
+            f11 = cfg!(windows) && i.key_pressed(Key::F11);
+        });
+
+        // Same semantics as the branch list this replaces: every matching
+        // shortcut acts, and tabs/splits conditions are applied after.
+        for &action in pressed.iter() {
+            match action {
+                Action::NewTab => self.new_tab(),
+                Action::CloseTab => self.close_tab(),
+                Action::SplitVertical => self.split_active_pane(true),
+                Action::SplitHorizontal => self.split_active_pane(false),
+                Action::SplitMenu => self.split_open = true,
+                Action::ClosePane | Action::CloseWindow => self.close_active_pane(),
+                Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
+                    self.focus_pane(action, ctx);
+                }
+                Action::RenameTab => {
+                    let active = self.active;
+                    self.open_tab_edit_modal(active);
+                }
+                Action::ResizeLeft
+                | Action::ResizeRight
+                | Action::ResizeUp
+                | Action::ResizeDown => {
+                    self.resize_active_pane(action, ctx);
+                }
+                Action::NextTab => {
+                    if self.tabs.len() > 1 {
+                        self.active = (self.active + 1) % self.tabs.len();
+                        ctx.request_repaint();
+                    }
+                }
+                Action::PrevTab => {
+                    if self.tabs.len() > 1 {
+                        self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+                        ctx.request_repaint();
+                    }
+                }
+                Action::ZoomOut => {
+                    self.font_size = (self.font_size - 1.0).max(8.0);
+                    self.save_settings();
+                    ctx.request_repaint();
+                }
+                Action::ZoomReset => {
+                    self.font_size = 14.0;
+                    self.save_settings();
+                    ctx.request_repaint();
+                }
+                Action::OpenSettings => {
+                    self.show_settings = !self.show_settings;
+                }
+                // ZoomIn is handled below together with the raw Ctrl+Plus
+                // event, like the original branch did.
+                _ => {}
+            }
+        }
+        if pressed.contains(&Action::ZoomIn) || ctrl_plus {
             self.font_size = (self.font_size + 1.0).min(32.0);
             self.save_settings();
             ctx.request_repaint();
         }
-        if shortcuts.pressed(Action::ZoomOut, &input) {
-            self.font_size = (self.font_size - 1.0).max(8.0);
-            self.save_settings();
-            ctx.request_repaint();
-        }
-        if shortcuts.pressed(Action::ZoomReset, &input) {
-            self.font_size = 14.0;
-            self.save_settings();
-            ctx.request_repaint();
-        }
-        if shortcuts.pressed(Action::OpenSettings, &input) {
-            self.show_settings = !self.show_settings;
-        }
         // F11 toggles fullscreen (Windows convention). Registered as an app
         // shortcut in is_app_shortcut so it never reaches the PTY.
-        if cfg!(windows) && input.key_pressed(Key::F11) {
+        if f11 {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
@@ -2591,11 +2624,22 @@ impl GlyphApp {
             egui::Sense::CLICK | egui::Sense::DRAG,
         );
         if pane_resp.clicked_by(egui::PointerButton::Primary) {
+            // ⌘/Ctrl+click on a URL opens it in the browser; plain clicks
+            // keep focusing the pane and selecting text.
+            if ui.input(|i| i.modifiers.command) {
+                if let Some(pos) = pane_resp.interact_pointer_pos() {
+                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                    if let Some(url) = crate::session::url_at_cell(&pane.term, cell.row, cell.col)
+                    {
+                        crate::session::open_external_url(&url);
+                        out.status = Some(format!("Abriendo {url}"));
+                    }
+                }
+            }
             out.focus = true;
         }
 
         let bg = to_color32(theme.bg);
-        let muted_suggestion = to_color32(theme.panel);
 
         // Wheel: app mouse reporting > alternate scroll > local scrollback
         if !ctrl && scroll_delta != 0.0 && pane_resp.hovered() {
@@ -3254,7 +3298,6 @@ impl GlyphApp {
             }
         }
 
-        let _ = muted_suggestion;
         out
     }
 
@@ -3275,16 +3318,9 @@ impl GlyphApp {
     }
 
     fn render_tab_modals(&mut self, ctx: &egui::Context) {
-        let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(
-            to_color32(self.theme.panel),
-            to_color32(self.theme.bg),
-            0.35,
-        );
         let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
         let text = to_color32(self.theme.fg);
         let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
-        let accent = to_color32(self.theme.accent);
 
         let frame = egui::Frame::popup(&ctx.style())
             .fill(to_color32(self.theme.bg))
@@ -3574,604 +3610,125 @@ impl GlyphApp {
         }
     }
 
+    /// Settings dialog: fixed-size two-column layout. The category sidebar
+    /// lives on the left; the right side shows the page of the selected
+    /// category and scrolls when it outgrows the dialog. Keeping the dialog
+    /// size constant means new settings never stretch it, and every category
+    /// renders in its own method so adding sections stays cheap.
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
-        let panel = to_color32(self.theme.panel);
-        let panel2 = blend_color(
-            to_color32(self.theme.panel),
-            to_color32(self.theme.bg),
-            0.35,
-        );
-        let border = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.82);
-        let text = to_color32(self.theme.fg);
-        let muted = blend_color(to_color32(self.theme.fg), to_color32(self.theme.bg), 0.45);
-        let accent = to_color32(self.theme.accent);
-
         if !self.show_settings {
             return;
         }
         if self.settings_tab == SettingsTab::Atajos {
             self.capture_shortcut(ctx);
         }
-        let accent = accent;
+
+        let colors = SettingsColors::from_theme(&self.theme);
+        // Never let the dialog exceed the window (small viewports).
+        let screen = ctx.screen_rect().size();
+        let modal_size = SETTINGS_MODAL_SIZE
+            .min(screen - egui::vec2(40.0, 40.0))
+            .max(SETTINGS_MODAL_MIN_SIZE);
+        let body_height =
+            (modal_size.y - SETTINGS_HEADER_RESERVE - SETTINGS_FOOTER_RESERVE).max(200.0);
+
         let mut header_close = false;
         let mut close = false;
         let frame = egui::Frame::popup(&ctx.style())
-            .fill(to_color32(self.theme.bg))
-            .stroke(Stroke::new(1.0_f32, border))
+            .fill(colors.bg)
+            .stroke(Stroke::new(1.0_f32, colors.border))
             .inner_margin(egui::Margin::same(14));
         let resp = egui::Modal::new(egui::Id::new("glyph_settings_modal"))
+            .area(
+                // Full size from the very first frame (no layout jump on open).
+                egui::Modal::default_area(egui::Id::new("glyph_settings_modal"))
+                    .default_size(modal_size),
+            )
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(140))
             .show(ctx, |ui| {
-                ui.set_min_width(560.0);
+                ui.set_min_size(modal_size);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ajustes").color(text).strong().size(15.0));
+                    ui.label(
+                        RichText::new("Ajustes")
+                            .color(colors.text)
+                            .strong()
+                            .size(15.0),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        header_close = Self::modal_close_button(ui, muted);
+                        header_close = Self::modal_close_button(ui, colors.muted);
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+
                 ui.horizontal(|ui| {
-                    settings_tab_button(ui, Icon::Palette, "Temas", self.settings_tab == SettingsTab::Temas, &mut self.settings_tab, SettingsTab::Temas);
-                    settings_tab_button(ui, Icon::Sliders, "Apariencia", self.settings_tab == SettingsTab::Apariencia, &mut self.settings_tab, SettingsTab::Apariencia);
-                    settings_tab_button(ui, Icon::Gear, "Configuración", self.settings_tab == SettingsTab::Configuracion, &mut self.settings_tab, SettingsTab::Configuracion);
-                    settings_tab_button(ui, Icon::Keyboard, "Atajos", self.settings_tab == SettingsTab::Atajos, &mut self.settings_tab, SettingsTab::Atajos);
-                    settings_tab_button(ui, Icon::Help, "Ayuda", self.settings_tab == SettingsTab::Ayuda, &mut self.settings_tab, SettingsTab::Ayuda);
-                });
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                match self.settings_tab {
-                    SettingsTab::Temas => {
-                        ui.label(RichText::new("Selecciona un tema").color(accent).strong());
-                        ui.add_space(8.0);
-                        let themes = self.themes.clone();
-                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                            for theme in themes.iter() {
-                                let selected = self.theme.name == theme.name;
-                                let mut frame = egui::Frame::group(ui.style()).fill(panel).inner_margin(egui::Margin::same(10));
-                                frame = frame.stroke(Stroke::new(1.0_f32, if selected { accent } else { border }));
-                                frame.show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 28.0), egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 4.0, to_color32(theme.bg));
-                                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 7.0), egui::vec2(14.0, 4.0)), 1.0, to_color32(theme.accent));
-                                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 15.0), egui::vec2(22.0, 4.0)), 1.0, to_color32(theme.fg));
-                                        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&theme.name).color(text).strong());
-                                            ui.label(RichText::new(theme_description(&theme.name)).color(muted).size(12.0));
-                                        });
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let btn = if selected { "Activo" } else { "Aplicar" };
-                                            if ui.add_enabled(!selected, egui::Button::new(btn)).clicked() {
-                                                let t = theme.clone();
-                                                self.apply_theme(t, ctx);
-                                            }
-                                        });
-                                    });
-                                });
-                                ui.add_space(6.0);
-                            }
-                        });
-
-                        ui.add_space(10.0);
-                        // Prompt unificado: estilo + estado, junto a los temas
-                        // porque es personalización de apariencia.
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Prompt").color(accent).strong());
-                            ui.label(RichText::new("Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.").color(muted).size(11.5));
-                            ui.add_space(4.0);
-                            if ui
-                                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
-                                .changed()
-                            {
-                                ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
-                                self.save_settings();
-                                self.set_status(
-                                    if self.glyph_prompt {
-                                        "Prompt unificado activado (nuevas pestañas)"
-                                    } else {
-                                        "Prompt del sistema activado (nuevas pestañas)"
-                                    }
-                                    .to_string(),
-                                );
-                            }
-                            if self.glyph_prompt {
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("Estilo").color(muted));
-                                ui.horizontal(|ui| {
-                                    for style in PROMPT_STYLES {
-                                        let selected = self.prompt_style == style;
-                                        if ui
-                                            .selectable_label(
-                                                selected,
-                                                RichText::new(prompt_style_label(style)).color(if selected { accent } else { text }),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.prompt_style = style.to_string();
-                                            ensure_shell_integration(&self.theme, &self.prompt_style, true);
-                                            self.save_settings();
-                                        }
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("Vista previa").color(muted));
-                                render_prompt_preview(ui, &self.prompt_style, &prompt_colors(&self.theme));
-                            }
-                        });
-                    }
-                    SettingsTab::Apariencia => {
-                        ui.label(RichText::new("Apariencia").color(accent).strong());
-                        ui.add_space(10.0);
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Tamaño de fuente").color(text));
-                            ui.horizontal(|ui| {
-                                if ui.button("A-").clicked() {
-                                    self.font_size = (self.font_size - 1.0).max(9.0);
-                                    self.save_settings();
-                                    ctx.request_repaint();
-                                }
-                                ui.label(RichText::new(format!("{:.0} px", self.font_size)).color(accent).strong());
-                                if ui.button("A+").clicked() {
-                                    self.font_size = (self.font_size + 1.0).min(28.0);
-                                    self.save_settings();
-                                    ctx.request_repaint();
-                                }
-                                if ui.button("Restablecer").clicked() {
-                                    self.font_size = 14.0;
-                                    self.save_settings();
-                                    ctx.request_repaint();
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Cursor").color(text));
-                            ui.label(RichText::new("Estilo del cursor en el panel activo. Se vuelve hueco cuando la ventana pierde el foco.").color(muted));
-                            ui.horizontal(|ui| {
-                                for style in CURSOR_STYLES {
-                                    let selected = self.cursor_style == *style;
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(cursor_style_label(style)).color(if selected { accent } else { text }),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.cursor_style = style.to_string();
-                                        self.save_settings();
-                                    }
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Pestañas").color(text));
-                            ui.label(RichText::new("Doble clic en una pestaña para renombrarla y cambiar su color en el mismo editor.").color(muted));
-                            if ui.button("Abrir editor de pestaña").clicked() {
-                                let active = self.active;
-                                self.open_tab_edit_modal(active);
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Scrollback").color(text));
-                            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_pane().term.max_scrollback)).color(muted));
-                            ui.horizontal(|ui| {
-                                if ui.button("2000").clicked() { self.active_pane_mut().term.max_scrollback = 2000; self.save_settings(); }
-                                if ui.button("5000").clicked() { self.active_pane_mut().term.max_scrollback = 5000; self.save_settings(); }
-                                if ui.button("10000").clicked() { self.active_pane_mut().term.max_scrollback = 10000; self.save_settings(); }
-                            });
-                        });
-                    }
-                    SettingsTab::Configuracion => {
-                        ui.label(RichText::new("Configuración").color(accent).strong());
-                        ui.add_space(10.0);
-
-                        // Startup directory
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Directorio inicial").color(text));
-                            ui.label(RichText::new("Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario.").color(muted).size(11.5));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Ruta").color(muted));
-                                styled_text_edit(
-                                    ui,
-                                    &mut self.startup_dir_edit,
-                                    if cfg!(windows) {
-                                        "Opcional · ej: C:\\Users\\tu-usuario\\proyectos"
-                                    } else {
-                                        "Opcional · ej: /home/tu-usuario/proyectos"
-                                    },
-                                    300.0,
-                                    blend_color(text, to_color32(self.theme.bg), 0.7),
-                                );
-                                if ui.button("Aplicar").clicked() {
-                                    let p = self.startup_dir_edit.trim().to_string();
-                                    if p.is_empty() {
-                                        self.startup_dir.clear();
-                                        self.save_settings();
-                                        self.set_status("Directorio inicial: carpeta de usuario".to_string());
-                                    } else if std::path::Path::new(&p).is_dir() {
-                                        self.startup_dir = p;
-                                        self.save_settings();
-                                        self.set_status("Directorio inicial actualizado".to_string());
-                                    } else {
-                                        self.set_status("La ruta no existe o no es un directorio".to_string());
-                                    }
-                                }
-                                if ui.button("Restablecer").clicked() {
-                                    self.startup_dir.clear();
-                                    self.startup_dir_edit.clear();
-                                    self.save_settings();
-                                    self.set_status("Directorio inicial: carpeta de usuario".to_string());
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-
-                        // Custom shell
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Shell").color(text));
-                            ui.label(RichText::new("Comando de shell para nuevas pestañas. Vacío = shell por defecto del sistema.").color(muted).size(11.5));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Ruta").color(muted));
-                                styled_text_edit(
-                                    ui,
-                                    &mut self.shell_command_edit,
-                                    if cfg!(windows) {
-                                        "Opcional · ej: pwsh.exe"
-                                    } else {
-                                        "Opcional · ej: /usr/bin/fish"
-                                    },
-                                    300.0,
-                                    blend_color(text, to_color32(self.theme.bg), 0.7),
-                                );
-                                if ui.button("Aplicar").clicked() {
-                                    let p = self.shell_command_edit.trim().to_string();
-                                    if p.is_empty() {
-                                        self.shell_command.clear();
-                                        self.save_settings();
-                                        self.set_status("Shell por defecto del sistema".to_string());
-                                    } else if std::path::Path::new(&p).exists() {
-                                        self.shell_command = p;
-                                        self.save_settings();
-                                        self.set_status("Shell actualizada (se usa en nuevas pestañas)".to_string());
-                                    } else {
-                                        self.set_status("El ejecutable no existe".to_string());
-                                    }
-                                }
-                                if ui.button("Restablecer").clicked() {
-                                    self.shell_command.clear();
-                                    self.shell_command_edit.clear();
-                                    self.save_settings();
-                                    self.set_status("Shell por defecto del sistema".to_string());
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-
-                        // Selection behavior
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Selección").color(text));
-                            if ui
-                                .checkbox(&mut self.copy_on_select, "Copiar automáticamente al seleccionar")
-                                .changed()
-                            {
-                                self.save_settings();
-                            }
-                        });
-                        ui.add_space(8.0);
-
-                        // Cursor style
-                        ui.group(|ui| {
-                            ui.label(RichText::new("Cursor").color(text));
-                            ui.horizontal(|ui| {
-                                for (label, value) in [
-                                    ("Bloque", "block"),
-                                    ("Barra", "bar"),
-                                    ("Subrayado", "underline"),
-                                ] {
-                                    let selected = self.cursor_style == value;
-                                    if ui
-                                        .selectable_label(selected, RichText::new(label).color(if selected { accent } else { text }))
-                                        .clicked()
-                                    {
-                                        self.cursor_style = value.to_string();
-                                        self.save_settings();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                    SettingsTab::Atajos => {
-                        ui.label(RichText::new("Atajos de teclado").color(accent).strong());
-                        ui.label(
-                            RichText::new("Haz clic en una combinación y pulsa la nueva. Esc cancela la grabación. Los atajos se guardan al instante.")
-                                .color(muted)
-                                .size(11.5),
+                    // Sidebar: one entry per category. Fixed width so the
+                    // list stays readable no matter how many sections are
+                    // added later.
+                    ui.vertical(|ui| {
+                        ui.set_width(SETTINGS_SIDEBAR_WIDTH);
+                        ui.set_min_height(body_height);
+                        let sidebar_rect = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(SETTINGS_SIDEBAR_WIDTH, body_height),
                         );
-                        if let Some(action) = self.rebinding_shortcut {
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "Grabando «{}»: pulsa la combinación (Esc para cancelar).",
-                                    action.label()
-                                ))
-                                .color(accent)
-                                .size(11.5),
+                        ui.painter().rect_filled(
+                            sidebar_rect,
+                            4.0,
+                            blend_color(colors.panel, colors.bg, 0.45),
+                        );
+                        for (value, icon, label) in SETTINGS_CATEGORIES {
+                            settings_nav_item(
+                                ui,
+                                icon,
+                                label,
+                                self.settings_tab == value,
+                                &mut self.settings_tab,
+                                value,
+                                &colors,
                             );
-                        }
-                        if let Some(err) = &self.shortcut_error {
                             ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(err)
-                                    .color(Color32::from_rgb(0xe8, 0x4b, 0x4b))
-                                    .size(11.5),
-                            );
                         }
-                        ui.add_space(8.0);
-                        let groups: [(&str, &[Action]); 5] = [
-                            (
-                                "Pestañas",
-                                &[
-                                    Action::NewTab,
-                                    Action::CloseTab,
-                                    Action::NextTab,
-                                    Action::PrevTab,
-                                    Action::RenameTab,
-                                ],
-                            ),
-                            (
-                                "División de paneles",
-                                &[
-                                    Action::SplitVertical,
-                                    Action::SplitHorizontal,
-                                    Action::SplitMenu,
-                                    Action::ClosePane,
-                                    Action::CloseWindow,
-                                ],
-                            ),
-                            (
-                                "Moverse entre paneles",
-                                &[
-                                    Action::FocusLeft,
-                                    Action::FocusRight,
-                                    Action::FocusUp,
-                                    Action::FocusDown,
-                                ],
-                            ),
-                            (
-                                "Redimensionar paneles",
-                                &[
-                                    Action::ResizeLeft,
-                                    Action::ResizeRight,
-                                    Action::ResizeUp,
-                                    Action::ResizeDown,
-                                ],
-                            ),
-                            (
-                                "Aplicación",
-                                &[
-                                    Action::OpenSettings,
-                                    Action::ZoomIn,
-                                    Action::ZoomOut,
-                                    Action::ZoomReset,
-                                ],
-                            ),
-                        ];
-                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                            for (title, actions) in groups {
-                                ui.group(|ui| {
-                                    ui.label(RichText::new(title).color(accent).strong());
-                                    ui.add_space(4.0);
-                                    for action in actions {
-                                        ui.horizontal(|ui| {
-                                            ui.add_sized(
-                                                [250.0, 22.0],
-                                                egui::Label::new(
-                                                    RichText::new(action.label())
-                                                        .color(text)
-                                                        .size(11.5),
-                                                ),
-                                            );
-                                            let capturing =
-                                                self.rebinding_shortcut == Some(*action);
-                                            let label = if capturing {
-                                                "Pulsa una combinación…".to_string()
-                                            } else {
-                                                self.shortcuts.binding(*action).display()
-                                            };
-                                            let btn = egui::Button::new(
-                                                RichText::new(label).monospace().color(
-                                                    if capturing { accent } else { text },
-                                                ),
-                                            )
-                                            .min_size(egui::vec2(180.0, 24.0));
-                                            if ui.add(btn).clicked() {
-                                                self.rebinding_shortcut = Some(*action);
-                                                self.shortcut_error = None;
-                                            }
-                                            let is_default =
-                                                self.shortcuts.binding(*action)
-                                                    == action.default_binding();
-                                            if ui
-                                                .add_enabled(
-                                                    !is_default,
-                                                    egui::Button::new(
-                                                        RichText::new("↺")
-                                                            .color(if is_default {
-                                                                muted
-                                                            } else {
-                                                                text
-                                                            }),
-                                                    ),
-                                                )
-                                                .on_hover_text("Restablecer atajo predeterminado")
-                                                .clicked()
-                                            {
-                                                self.shortcuts.reset(*action);
-                                                self.rebinding_shortcut = None;
-                                                self.shortcut_error = None;
-                                                self.save_settings();
-                                                self.set_status(format!(
-                                                    "Atajo restablecido: {}",
-                                                    action.label()
-                                                ));
-                                            }
-                                        });
+                    });
+                    ui.separator();
+                    // Content: the page of the selected category. It scrolls
+                    // when its settings no longer fit the fixed dialog size.
+                    // The explicit `vertical` is required: the ScrollArea
+                    // inherits the horizontal layout of this row and would
+                    // otherwise stack the page side-ways.
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(body_height)
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                match self.settings_tab {
+                                    SettingsTab::Temas => self.settings_page_temas(ui, &colors),
+                                    SettingsTab::Apariencia => {
+                                        self.settings_page_apariencia(ui, &colors)
                                     }
-                                });
-                                ui.add_space(6.0);
-                            }
-                        });
-                        ui.add_space(4.0);
-                        if ui
-                            .button("Restablecer todos los atajos")
-                            .clicked()
-                        {
-                            self.shortcuts = Shortcuts::default();
-                            self.rebinding_shortcut = None;
-                            self.shortcut_error = None;
-                            self.save_settings();
-                            self.set_status("Atajos restablecidos".to_string());
-                        }
-                    }
-                    SettingsTab::Ayuda => {
-                        ui.label(RichText::new("Ayuda rápida").color(accent).strong());
-                        ui.add_space(12.0);
-                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                            ui.group(|ui| {
-                                ui.label(RichText::new("Atajos de teclado").color(text).strong());
-                                ui.add_space(6.0);
-                                let items: [(String, &str); 17] = [
-                                    (self.shortcuts.binding(Action::NewTab).display(), "Nueva pestaña"),
-                                    (self.shortcuts.binding(Action::CloseTab).display(), "Cerrar pestaña"),
-                                    (
-                                        format!(
-                                            "{} / {}",
-                                            self.shortcuts.binding(Action::NextTab).display(),
-                                            self.shortcuts.binding(Action::PrevTab).display()
-                                        ),
-                                        "Cambiar de pestaña",
-                                    ),
-                                    ("Alt+1..9".to_string(), "Ir a pestaña específica"),
-                                    (self.shortcuts.binding(Action::RenameTab).display(), "Renombrar pestaña"),
-                                    (
-                                        self.shortcuts.binding(Action::SplitVertical).display(),
-                                        "Dividir en vertical",
-                                    ),
-                                    (
-                                        self.shortcuts.binding(Action::SplitHorizontal).display(),
-                                        "Dividir en horizontal",
-                                    ),
-                                    (
-                                        self.shortcuts.binding(Action::CloseWindow).display(),
-                                        "Cerrar ventana actual",
-                                    ),
-                                    (
-                                        format!(
-                                            "{} / {} / {} / {}",
-                                            self.shortcuts.binding(Action::FocusLeft).display(),
-                                            self.shortcuts.binding(Action::FocusRight).display(),
-                                            self.shortcuts.binding(Action::FocusUp).display(),
-                                            self.shortcuts.binding(Action::FocusDown).display()
-                                        ),
-                                        "Moverse entre paneles",
-                                    ),
-                                    (
-                                        format!(
-                                            "{} / {} / {} / {}",
-                                            self.shortcuts.binding(Action::ResizeLeft).display(),
-                                            self.shortcuts.binding(Action::ResizeRight).display(),
-                                            self.shortcuts.binding(Action::ResizeUp).display(),
-                                            self.shortcuts.binding(Action::ResizeDown).display()
-                                        ),
-                                        "Mover divisores",
-                                    ),
-                                    ("Clic derecho".to_string(), "Menú de pestaña"),
-                                    ("Doble clic en pestaña".to_string(), "Renombrar"),
-                                    ("Tab".to_string(), "Aceptar sugerencia inline"),
-                                    ("↑ / ↓".to_string(), "Historial de comandos"),
-                                    ("Ctrl+Shift+C / V".to_string(), "Copiar / pegar"),
-                                    (self.shortcuts.binding(Action::OpenSettings).display(), "Abrir ajustes"),
-                                    ("Ctrl+scroll".to_string(), "Zoom continuo"),
-                                ];
-                                ui.columns(2, |cols| {
-                                    for (i, (k, v)) in items.iter().enumerate() {
-                                        let col = if i < items.len() / 2 { &mut cols[0] } else { &mut cols[1] };
-                                        col.horizontal(|ui| {
-                                            ui.label(RichText::new(k).color(accent).monospace().size(11.5));
-                                            ui.label(RichText::new("—").color(muted));
-                                            ui.label(RichText::new(*v).color(text).size(11.5));
-                                        });
-                                        col.add_space(4.0);
+                                    SettingsTab::Configuracion => {
+                                        self.settings_page_configuracion(ui, &colors)
                                     }
-                                });
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.label(RichText::new("Ratón y selección").color(text).strong());
-                                ui.add_space(6.0);
-                                let items = [
-                                    ("Arrastrar", "Seleccionar texto"),
-                                    ("Doble clic", "Renombrar pestaña"),
-                                    ("Clic derecho", "Menú contextual de pestaña"),
-                                    ("Scroll", "Desplazar historial"),
-                                    ("Ctrl+scroll", "Zoom de fuente"),
-                                ];
-                                for (k, v) in items {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(k).color(accent).monospace().size(11.5));
-                                        ui.label(RichText::new("—").color(muted));
-                                        ui.label(RichText::new(v).color(text).size(11.5));
-                                    });
-                                    ui.add_space(3.0);
+                                    SettingsTab::Atajos => self.settings_page_atajos(ui, &colors),
+                                    SettingsTab::Ayuda => self.settings_page_ayuda(ui, &colors),
                                 }
                             });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.label(RichText::new("Sugerencias inline").color(text).strong());
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial y en los ejecutables del PATH.").color(text).size(11.5));
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("Pulsa Tab para aceptar la sugerencia, o sigue escribiendo para ignorarla.").color(muted).size(11.5));
-                            });
-                            ui.add_space(12.0);
-                            ui.group(|ui| {
-                                ui.label(RichText::new("Personalización").color(text).strong());
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("• Temas: 6 temas predefinidos con colores armónicos").color(text).size(11.5));
-                                ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+=/- o los botones A-/A+").color(text).size(11.5));
-                                ui.label(RichText::new("• Pestañas: renombra y asigna colores personalizados").color(text).size(11.5));
-                                ui.label(RichText::new("• Scrollback: hasta 10.000 líneas de historial").color(text).size(11.5));
-                            });
-                            ui.add_space(12.0);
-                            ui.separator();
-                            ui.add_space(8.0);
-                            ui.group(|ui| {
-                                ui.label(RichText::new("Autoría").color(text).strong());
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("Glyph Terminal creado por Maalfer.").color(text).size(11.5));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("LinkedIn:").color(muted).size(11.5));
-                                    ui.hyperlink_to("linkedin.com/in/maalfer1", "https://www.linkedin.com/in/maalfer1");
-                                });
-                            });
                         });
-                    }
-                }
+                });
 
                 ui.add_space(10.0);
                 ui.separator();
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Glyph Terminal v{}", env!("CARGO_PKG_VERSION"))).color(muted).size(11.0));
+                    ui.label(
+                        RichText::new(format!("Glyph Terminal v{}", env!("CARGO_PKG_VERSION")))
+                            .color(colors.muted)
+                            .size(11.0),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cerrar").clicked() { close = true; }
+                        if ui.button("Cerrar").clicked() {
+                            close = true;
+                        }
                     });
                 });
             });
@@ -4179,6 +3736,659 @@ impl GlyphApp {
             close = true;
         }
         self.show_settings = !(header_close || close);
+    }
+
+    /// Settings page: theme picker.
+    fn settings_page_temas(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
+        ui.label(RichText::new("Temas").color(c.accent).strong().size(14.0));
+        ui.label(
+            RichText::new(
+                "Elige los colores de la terminal; el prompt unificado siempre usa los del tema activo.",
+            )
+            .color(c.muted)
+            .size(11.5),
+        );
+        ui.add_space(10.0);
+        // Index-based loop: cloning `self.themes` every frame while the
+        // settings are open was a per-frame allocation for nothing. The
+        // selected theme is only cloned when Aplicar is clicked.
+        for index in 0..self.themes.len() {
+            let selected = self.theme.name == self.themes[index].name;
+            let mut apply = false;
+            let mut frame = egui::Frame::group(ui.style())
+                .fill(c.panel)
+                .inner_margin(egui::Margin::same(10));
+            frame = frame.stroke(Stroke::new(1.0_f32, if selected { c.accent } else { c.border }));
+            frame.show(ui, |ui| {
+                let theme = &self.themes[index];
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(54.0, 28.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 4.0, to_color32(theme.bg));
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            rect.min + egui::vec2(6.0, 7.0),
+                            egui::vec2(14.0, 4.0),
+                        ),
+                        1.0,
+                        to_color32(theme.accent),
+                    );
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            rect.min + egui::vec2(6.0, 15.0),
+                            egui::vec2(22.0, 4.0),
+                        ),
+                        1.0,
+                        to_color32(theme.fg),
+                    );
+                    ui.painter().rect_stroke(
+                        rect,
+                        4.0,
+                        Stroke::new(1.0_f32, c.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&theme.name).color(c.text).strong());
+                        ui.label(
+                            RichText::new(theme_description(&theme.name))
+                                .color(c.muted)
+                                .size(12.0),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let btn = if selected { "Activo" } else { "Aplicar" };
+                        if ui.add_enabled(!selected, egui::Button::new(btn)).clicked() {
+                            apply = true;
+                        }
+                    });
+                });
+            });
+            if apply {
+                let t = self.themes[index].clone();
+                self.apply_theme(t, ui.ctx());
+            }
+            ui.add_space(6.0);
+        }
+    }
+
+    /// Settings page: visual settings (font size, cursor, prompt, tabs).
+    fn settings_page_apariencia(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
+        ui.label(
+            RichText::new("Apariencia")
+                .color(c.accent)
+                .strong()
+                .size(14.0),
+        );
+        ui.label(
+            RichText::new("Fuente, cursor, prompt y pestañas.")
+                .color(c.muted)
+                .size(11.5),
+        );
+        ui.add_space(10.0);
+
+        settings_section(ui, "Tamaño de fuente", c, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("A-").clicked() {
+                    self.font_size = (self.font_size - 1.0).max(9.0);
+                    self.save_settings();
+                    ui.ctx().request_repaint();
+                }
+                ui.label(
+                    RichText::new(format!("{:.0} px", self.font_size))
+                        .color(c.accent)
+                        .strong(),
+                );
+                if ui.button("A+").clicked() {
+                    self.font_size = (self.font_size + 1.0).min(28.0);
+                    self.save_settings();
+                    ui.ctx().request_repaint();
+                }
+                if ui.button("Restablecer").clicked() {
+                    self.font_size = 14.0;
+                    self.save_settings();
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Cursor", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Estilo del cursor en el panel activo. Se vuelve hueco cuando la ventana pierde el foco.",
+                )
+                .color(c.muted)
+                .size(11.5),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for style in CURSOR_STYLES {
+                    let selected = self.cursor_style == *style;
+                    if ui
+                        .selectable_label(
+                            selected,
+                            RichText::new(cursor_style_label(style))
+                                .color(if selected { c.accent } else { c.text }),
+                        )
+                        .clicked()
+                    {
+                        self.cursor_style = style.to_string();
+                        self.save_settings();
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Prompt", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.",
+                )
+                .color(c.muted)
+                .size(11.5),
+            );
+            ui.add_space(4.0);
+            if ui
+                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
+                .changed()
+            {
+                ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
+                self.save_settings();
+                self.set_status(
+                    if self.glyph_prompt {
+                        "Prompt unificado activado (nuevas pestañas)"
+                    } else {
+                        "Prompt del sistema activado (nuevas pestañas)"
+                    }
+                    .to_string(),
+                );
+            }
+            if self.glyph_prompt {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Estilo").color(c.muted));
+                ui.horizontal(|ui| {
+                    for style in PROMPT_STYLES {
+                        let selected = self.prompt_style == style;
+                        if ui
+                            .selectable_label(
+                                selected,
+                                RichText::new(prompt_style_label(style))
+                                    .color(if selected { c.accent } else { c.text }),
+                            )
+                            .clicked()
+                        {
+                            self.prompt_style = style.to_string();
+                            ensure_shell_integration(&self.theme, &self.prompt_style, true);
+                            self.save_settings();
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Vista previa").color(c.muted));
+                render_prompt_preview(ui, &self.prompt_style, &prompt_colors(&self.theme));
+            }
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Pestañas", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Doble clic en una pestaña para renombrarla y cambiar su color en el mismo editor.",
+                )
+                .color(c.muted)
+                .size(11.5),
+            );
+            if ui.button("Abrir editor de pestaña").clicked() {
+                let active = self.active;
+                self.open_tab_edit_modal(active);
+            }
+        });
+    }
+
+    /// Settings page: behavior settings (startup dir, shell, selection,
+    /// scrollback).
+    fn settings_page_configuracion(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
+        ui.label(
+            RichText::new("Configuración")
+                .color(c.accent)
+                .strong()
+                .size(14.0),
+        );
+        ui.label(
+            RichText::new("Comportamiento de la terminal: arranque, shell y selección.")
+                .color(c.muted)
+                .size(11.5),
+        );
+        ui.add_space(10.0);
+
+        settings_section(ui, "Directorio inicial", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario.",
+                )
+                .color(c.muted)
+                .size(11.5),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ruta").color(c.muted));
+                styled_text_edit(
+                    ui,
+                    &mut self.startup_dir_edit,
+                    if cfg!(windows) {
+                        "Opcional · ej: C:\\Users\\tu-usuario\\proyectos"
+                    } else {
+                        "Opcional · ej: /home/tu-usuario/proyectos"
+                    },
+                    300.0,
+                    blend_color(c.text, c.bg, 0.7),
+                );
+                if ui.button("Aplicar").clicked() {
+                    let p = self.startup_dir_edit.trim().to_string();
+                    if p.is_empty() {
+                        self.startup_dir.clear();
+                        self.save_settings();
+                        self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                    } else if std::path::Path::new(&p).is_dir() {
+                        self.startup_dir = p;
+                        self.save_settings();
+                        self.set_status("Directorio inicial actualizado".to_string());
+                    } else {
+                        self.set_status("La ruta no existe o no es un directorio".to_string());
+                    }
+                }
+                if ui.button("Restablecer").clicked() {
+                    self.startup_dir.clear();
+                    self.startup_dir_edit.clear();
+                    self.save_settings();
+                    self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Shell", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Comando de shell para nuevas pestañas. Vacío = shell por defecto del sistema.",
+                )
+                .color(c.muted)
+                .size(11.5),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ruta").color(c.muted));
+                styled_text_edit(
+                    ui,
+                    &mut self.shell_command_edit,
+                    if cfg!(windows) {
+                        "Opcional · ej: pwsh.exe"
+                    } else {
+                        "Opcional · ej: /usr/bin/fish"
+                    },
+                    300.0,
+                    blend_color(c.text, c.bg, 0.7),
+                );
+                if ui.button("Aplicar").clicked() {
+                    let p = self.shell_command_edit.trim().to_string();
+                    if p.is_empty() {
+                        self.shell_command.clear();
+                        self.save_settings();
+                        self.set_status("Shell por defecto del sistema".to_string());
+                    } else if std::path::Path::new(&p).exists() {
+                        self.shell_command = p;
+                        self.save_settings();
+                        self.set_status("Shell actualizada (se usa en nuevas pestañas)".to_string());
+                    } else {
+                        self.set_status("El ejecutable no existe".to_string());
+                    }
+                }
+                if ui.button("Restablecer").clicked() {
+                    self.shell_command.clear();
+                    self.shell_command_edit.clear();
+                    self.save_settings();
+                    self.set_status("Shell por defecto del sistema".to_string());
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Selección", c, |ui| {
+            if ui
+                .checkbox(
+                    &mut self.copy_on_select,
+                    "Copiar automáticamente al seleccionar",
+                )
+                .changed()
+            {
+                self.save_settings();
+            }
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Scrollback", c, |ui| {
+            ui.label(
+                RichText::new("Líneas de historial que conserva cada panel.")
+                    .color(c.muted)
+                    .size(11.5),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_pane().term.max_scrollback)).color(c.text));
+            ui.horizontal(|ui| {
+                if ui.button("2000").clicked() {
+                    self.active_pane_mut().term.max_scrollback = 2000;
+                    self.save_settings();
+                }
+                if ui.button("5000").clicked() {
+                    self.active_pane_mut().term.max_scrollback = 5000;
+                    self.save_settings();
+                }
+                if ui.button("10000").clicked() {
+                    self.active_pane_mut().term.max_scrollback = 10000;
+                    self.save_settings();
+                }
+            });
+        });
+    }
+
+    /// Settings page: keyboard shortcut editor.
+    fn settings_page_atajos(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
+        ui.label(
+            RichText::new("Atajos de teclado")
+                .color(c.accent)
+                .strong()
+                .size(14.0),
+        );
+        ui.label(
+            RichText::new(
+                "Haz clic en una combinación y pulsa la nueva. Esc cancela la grabación. Los atajos se guardan al instante.",
+            )
+            .color(c.muted)
+            .size(11.5),
+        );
+        if let Some(action) = self.rebinding_shortcut {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Grabando «{}»: pulsa la combinación (Esc para cancelar).",
+                    action.label()
+                ))
+                .color(c.accent)
+                .size(11.5),
+            );
+        }
+        if let Some(err) = &self.shortcut_error {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(err)
+                    .color(Color32::from_rgb(0xe8, 0x4b, 0x4b))
+                    .size(11.5),
+            );
+        }
+        ui.add_space(8.0);
+        let groups: [(&str, &[Action]); 5] = [
+            (
+                "Pestañas",
+                &[
+                    Action::NewTab,
+                    Action::CloseTab,
+                    Action::NextTab,
+                    Action::PrevTab,
+                    Action::RenameTab,
+                ],
+            ),
+            (
+                "División de paneles",
+                &[
+                    Action::SplitVertical,
+                    Action::SplitHorizontal,
+                    Action::SplitMenu,
+                    Action::ClosePane,
+                    Action::CloseWindow,
+                ],
+            ),
+            (
+                "Moverse entre paneles",
+                &[
+                    Action::FocusLeft,
+                    Action::FocusRight,
+                    Action::FocusUp,
+                    Action::FocusDown,
+                ],
+            ),
+            (
+                "Redimensionar paneles",
+                &[
+                    Action::ResizeLeft,
+                    Action::ResizeRight,
+                    Action::ResizeUp,
+                    Action::ResizeDown,
+                ],
+            ),
+            (
+                "Aplicación",
+                &[
+                    Action::OpenSettings,
+                    Action::ZoomIn,
+                    Action::ZoomOut,
+                    Action::ZoomReset,
+                ],
+            ),
+        ];
+        for (title, actions) in groups {
+            settings_section(ui, title, c, |ui| {
+                for action in actions {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [250.0, 22.0],
+                            egui::Label::new(
+                                RichText::new(action.label())
+                                    .color(c.text)
+                                    .size(11.5),
+                            ),
+                        );
+                        let capturing = self.rebinding_shortcut == Some(*action);
+                        let label = if capturing {
+                            "Pulsa una combinación…".to_string()
+                        } else {
+                            self.shortcuts.binding(*action).display()
+                        };
+                        let btn = egui::Button::new(
+                            RichText::new(label).monospace().color(
+                                if capturing { c.accent } else { c.text },
+                            ),
+                        )
+                        .min_size(egui::vec2(180.0, 24.0));
+                        if ui.add(btn).clicked() {
+                            self.rebinding_shortcut = Some(*action);
+                            self.shortcut_error = None;
+                        }
+                        let is_default =
+                            self.shortcuts.binding(*action) == action.default_binding();
+                        if ui
+                            .add_enabled(
+                                !is_default,
+                                egui::Button::new(
+                                    RichText::new("↺")
+                                        .color(if is_default { c.muted } else { c.text }),
+                                ),
+                            )
+                            .on_hover_text("Restablecer atajo predeterminado")
+                            .clicked()
+                        {
+                            self.shortcuts.reset(*action);
+                            self.rebinding_shortcut = None;
+                            self.shortcut_error = None;
+                            self.save_settings();
+                            self.set_status(format!(
+                                "Atajo restablecido: {}",
+                                action.label()
+                            ));
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+        ui.add_space(4.0);
+        if ui.button("Restablecer todos los atajos").clicked() {
+            self.shortcuts = Shortcuts::default();
+            self.rebinding_shortcut = None;
+            self.shortcut_error = None;
+            self.save_settings();
+            self.set_status("Atajos restablecidos".to_string());
+        }
+    }
+
+    /// Settings page: quick help.
+    fn settings_page_ayuda(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
+        ui.label(RichText::new("Ayuda").color(c.accent).strong().size(14.0));
+        ui.label(
+            RichText::new("Guía rápida de atajos, ratón y funciones de Glyph.")
+                .color(c.muted)
+                .size(11.5),
+        );
+        ui.add_space(10.0);
+
+        settings_section(ui, "Atajos de teclado", c, |ui| {
+            let items: [(String, &str); 17] = [
+                (self.shortcuts.binding(Action::NewTab).display(), "Nueva pestaña"),
+                (
+                    self.shortcuts.binding(Action::CloseTab).display(),
+                    "Cerrar pestaña",
+                ),
+                (
+                    format!(
+                        "{} / {}",
+                        self.shortcuts.binding(Action::NextTab).display(),
+                        self.shortcuts.binding(Action::PrevTab).display()
+                    ),
+                    "Cambiar de pestaña",
+                ),
+                ("Alt+1..9".to_string(), "Ir a pestaña específica"),
+                (
+                    self.shortcuts.binding(Action::RenameTab).display(),
+                    "Renombrar pestaña",
+                ),
+                (
+                    self.shortcuts.binding(Action::SplitVertical).display(),
+                    "Dividir en vertical",
+                ),
+                (
+                    self.shortcuts.binding(Action::SplitHorizontal).display(),
+                    "Dividir en horizontal",
+                ),
+                (
+                    self.shortcuts.binding(Action::CloseWindow).display(),
+                    "Cerrar ventana actual",
+                ),
+                (
+                    format!(
+                        "{} / {} / {} / {}",
+                        self.shortcuts.binding(Action::FocusLeft).display(),
+                        self.shortcuts.binding(Action::FocusRight).display(),
+                        self.shortcuts.binding(Action::FocusUp).display(),
+                        self.shortcuts.binding(Action::FocusDown).display()
+                    ),
+                    "Moverse entre paneles",
+                ),
+                (
+                    format!(
+                        "{} / {} / {} / {}",
+                        self.shortcuts.binding(Action::ResizeLeft).display(),
+                        self.shortcuts.binding(Action::ResizeRight).display(),
+                        self.shortcuts.binding(Action::ResizeUp).display(),
+                        self.shortcuts.binding(Action::ResizeDown).display()
+                    ),
+                    "Mover divisores",
+                ),
+                ("Clic derecho".to_string(), "Menú de pestaña"),
+                ("Doble clic en pestaña".to_string(), "Renombrar"),
+                ("Tab".to_string(), "Aceptar sugerencia inline"),
+                ("↑ / ↓".to_string(), "Historial de comandos"),
+                ("Ctrl+Shift+C / V".to_string(), "Copiar / pegar"),
+                (
+                    self.shortcuts.binding(Action::OpenSettings).display(),
+                    "Abrir ajustes",
+                ),
+                ("Ctrl+scroll".to_string(), "Zoom continuo"),
+            ];
+            ui.columns(2, |cols| {
+                for (i, (k, v)) in items.iter().enumerate() {
+                    let col = if i < items.len() / 2 { &mut cols[0] } else { &mut cols[1] };
+                    // Wrapped: long combinations ("Ctrl+Shift+← / …") must
+                    // never overflow their column, or the ScrollArea grows
+                    // frame after frame until it swallows the window.
+                    col.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(k).color(c.accent).monospace().size(11.5));
+                        ui.label(RichText::new("—").color(c.muted));
+                        ui.label(RichText::new(*v).color(c.text).size(11.5));
+                    });
+                    col.add_space(4.0);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Ratón y selección", c, |ui| {
+            let items = [
+                ("Arrastrar", "Seleccionar texto"),
+                ("Doble clic", "Renombrar pestaña"),
+                ("Clic derecho", "Menú contextual de pestaña"),
+                ("Scroll", "Desplazar historial"),
+                ("Ctrl+scroll", "Zoom de fuente"),
+            ];
+            for (k, v) in items {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(k).color(c.accent).monospace().size(11.5));
+                    ui.label(RichText::new("—").color(c.muted));
+                    ui.label(RichText::new(v).color(c.text).size(11.5));
+                });
+                ui.add_space(3.0);
+            }
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Sugerencias inline", c, |ui| {
+            ui.label(
+                RichText::new(
+                    "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial y en los ejecutables del PATH.",
+                )
+                .color(c.text)
+                .size(11.5),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Pulsa Tab para aceptar la sugerencia, o sigue escribiendo para ignorarla.")
+                    .color(c.muted)
+                    .size(11.5),
+            );
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Personalización", c, |ui| {
+            ui.label(RichText::new("• Temas: 15 temas predefinidos con colores armónicos").color(c.text).size(11.5));
+            ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+=/- o los botones A-/A+").color(c.text).size(11.5));
+            ui.label(RichText::new("• Pestañas: renombra y asigna colores personalizados").color(c.text).size(11.5));
+            ui.label(RichText::new("• Scrollback: hasta 10.000 líneas de historial").color(c.text).size(11.5));
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, "Autoría", c, |ui| {
+            ui.label(
+                RichText::new("Glyph Terminal creado por Maalfer.")
+                    .color(c.text)
+                    .size(11.5),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("LinkedIn:").color(c.muted).size(11.5));
+                ui.hyperlink_to(
+                    "linkedin.com/in/maalfer1",
+                    "https://www.linkedin.com/in/maalfer1",
+                );
+            });
+        });
     }
 
     fn measure_cell(&mut self, ui: &egui::Ui) {
@@ -5952,65 +6162,110 @@ fn styled_text_edit(
     let response = ui.add(TextEdit::singleline(text).desired_width(width));
     if text.is_empty() && !response.has_focus() {
         let pos = egui::pos2(response.rect.left() + 8.0, response.rect.center().y);
-        ui.painter().text(
-            pos,
-            egui::Align2::LEFT_CENTER,
-            hint,
-            FontId::proportional(13.0),
-            hint_color,
-        );
+        // Clip the hint to the field so long hints never paint over the
+        // widgets that follow (e.g. the Aplicar button).
+        let painter = ui
+            .painter()
+            .with_clip_rect(response.rect.intersect(ui.clip_rect()));
+        painter.text(pos, egui::Align2::LEFT_CENTER, hint, FontId::proportional(13.0), hint_color);
     }
     response
 }
 
-fn settings_tab_button(
+/// Palette used by the settings dialog, derived from the active theme so it
+/// follows light and dark themes alike.
+struct SettingsColors {
+    bg: Color32,
+    panel: Color32,
+    border: Color32,
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+}
+
+impl SettingsColors {
+    fn from_theme(theme: &Theme) -> Self {
+        Self {
+            bg: to_color32(theme.bg),
+            panel: to_color32(theme.panel),
+            border: blend_color(to_color32(theme.fg), to_color32(theme.bg), 0.82),
+            text: to_color32(theme.fg),
+            muted: blend_color(to_color32(theme.fg), to_color32(theme.bg), 0.45),
+            accent: to_color32(theme.accent),
+        }
+    }
+}
+
+/// Sidebar entry of the settings dialog: full-width row with icon + label.
+/// The selected entry gets a subtle accent tint and a left accent bar, as in
+/// modern settings UIs (macOS System Settings, VS Code).
+fn settings_nav_item(
     ui: &mut egui::Ui,
     icon: Icon,
     label: &str,
     selected: bool,
     current: &mut SettingsTab,
     value: SettingsTab,
+    c: &SettingsColors,
 ) {
-    let font_id = FontId::proportional(12.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font_id, TEXT);
-    let width = 16.0 + galley.size().x + 24.0;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
 
-    let bg = if selected {
-        PANEL_2
-    } else if response.hovered() {
-        Color32::from_white_alpha(10)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 5.0, bg);
     if selected {
-        ui.painter().rect_stroke(
-            rect,
-            5.0,
-            Stroke::new(1.0_f32, ACCENT),
-            egui::StrokeKind::Inside,
+        let bg = blend_color(c.accent, c.bg, 0.88);
+        ui.painter().rect_filled(rect, 6.0, bg);
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 1.0, rect.center().y - 9.0),
+            egui::vec2(3.0, 18.0),
         );
+        ui.painter().rect_filled(bar, 1.5, c.accent);
+    } else if response.hovered() {
+        let bg = blend_color(c.text, c.bg, 0.94);
+        ui.painter().rect_filled(rect, 6.0, bg);
     }
 
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
-        egui::vec2(13.0, 13.0),
+        egui::pos2(rect.left() + 16.0, rect.center().y),
+        egui::vec2(14.0, 14.0),
     );
     icons::paint(
         &ui.painter(),
         icon,
         icon_rect,
-        if selected { ACCENT } else { MUTED },
+        if selected { c.accent } else { c.muted },
     );
-    let text_pos = egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y * 0.5);
-    ui.painter().galley(text_pos, galley, TEXT);
+
+    let font_id = FontId::proportional(13.0);
+    let label_color = if selected {
+        c.text
+    } else {
+        blend_color(c.text, c.bg, 0.3)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, label_color);
+    let text_pos = egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley, label_color);
 
     if response.clicked() {
         *current = value;
     }
+}
+
+/// Titled group used by every block of a settings page. Centralizes the look
+/// so adding a new setting is just one more section call.
+fn settings_section(
+    ui: &mut egui::Ui,
+    title: &str,
+    c: &SettingsColors,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    ui.group(|ui| {
+        // Every section spans the full page width, no matter how narrow its
+        // content is, so all groups line up visually.
+        ui.set_min_width(ui.available_width().max(0.0));
+        ui.label(RichText::new(title).color(c.text).strong().size(13.0));
+        ui.add_space(4.0);
+        body(ui);
+    });
 }
 
 fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -6515,7 +6770,6 @@ mod tests {
     fn key_forwarding_control_bytes() {
         let none = egui::Modifiers::NONE;
         let ctrl = egui::Modifiers::CTRL;
-        let alt = egui::Modifiers::ALT;
         let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
 
         // SIGINT, nano exit (^X), nano page down (^V)

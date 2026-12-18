@@ -438,7 +438,6 @@ pub struct Terminal {
     in_prompt: bool,
     /// Scrollback view offset (0 = live view).
     pub scroll_offset: usize,
-    pub dirty: bool,
     pub responses: Vec<Vec<u8>>,
     pub clipboard_writes: Vec<String>,
     pub hyperlinks: Vec<String>,
@@ -502,7 +501,6 @@ impl Terminal {
             dec_graphics: false,
             in_prompt: false,
             scroll_offset: 0,
-            dirty: true,
             responses: Vec::new(),
             clipboard_writes: Vec::new(),
             hyperlinks: Vec::new(),
@@ -582,7 +580,6 @@ impl Terminal {
             self.responses
                 .push(format!("\x1b[?997;{code}n").into_bytes());
         }
-        self.dirty = true;
     }
 
     fn blank_cell(&self) -> Cell {
@@ -670,7 +667,6 @@ impl Terminal {
         self.sync_snapshot = None;
         self.synchronized_output = false;
         self.sync_started_at = None;
-        self.dirty = true;
     }
 
     pub fn advance_bytes(&mut self, bytes: &[u8]) {
@@ -690,7 +686,6 @@ impl Terminal {
             parser.advance(&mut performer, b);
         }
         performer.t.parser = parser;
-        self.dirty = true;
     }
 
     fn current_cell(&self, c: char, width: u8) -> Cell {
@@ -928,17 +923,14 @@ impl Terminal {
     pub fn scroll_view_up(&mut self, lines: usize) {
         let max = self.scrollback.len();
         self.scroll_offset = (self.scroll_offset + lines).min(max);
-        self.dirty = true;
     }
 
     pub fn scroll_view_down(&mut self, lines: usize) {
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
-        self.dirty = true;
     }
 
     pub fn scroll_view_to_bottom(&mut self) {
         self.scroll_offset = 0;
-        self.dirty = true;
     }
 
     pub fn clear(&mut self) {
@@ -949,7 +941,6 @@ impl Terminal {
         self.cursor.col = 0;
         self.wrap_pending = false;
         self.scroll_offset = 0;
-        self.dirty = true;
     }
 
     fn sync_active(&self) -> bool {
@@ -968,15 +959,6 @@ impl Terminal {
         } else {
             false
         }
-    }
-
-    pub fn visible_cursor(&self) -> Cursor {
-        if self.sync_active() {
-            if let Some((_, ref c, _, _)) = self.sync_snapshot {
-                return c.clone();
-            }
-        }
-        self.cursor.clone()
     }
 
     /// Working directory last reported by the shell via OSC 7 / OSC 9;9

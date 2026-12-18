@@ -1,16 +1,13 @@
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
-    Logo,
     Plus,
     Close,
-    Pencil,
     Palette,
     Gear,
     Sliders,
     Help,
-    Split,
     Keyboard,
 }
 
@@ -25,7 +22,6 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     let stroke = Stroke::new((1.4 * s).max(1.1), color);
 
     match icon {
-        Icon::Logo => paint_logo(painter, center, s, stroke),
         Icon::Plus => {
             line(
                 painter,
@@ -55,14 +51,6 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
                 center + vec2(-d, d) * s,
                 st,
             );
-        }
-        Icon::Pencil => {
-            // diagonal pencil body
-            let a = center + vec2(-5.0, 5.0) * s;
-            let b = center + vec2(4.0, -4.0) * s;
-            let c = center + vec2(6.5, -1.5) * s;
-            let d = center + vec2(-2.5, 7.5) * s;
-            painter.add(egui::Shape::line(vec![a, b, c, d, a], stroke));
         }
         Icon::Palette => {
             // palette body: circle with thumb hole
@@ -113,21 +101,6 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
                 );
             }
         }
-        Icon::Split => {
-            // Squares side by side with a divider (split panes)
-            let w = 5.5 * s;
-            let h = 11.0 * s;
-            let r1 = Rect::from_center_size(
-                center + vec2(-3.25, 0.0) * s,
-                egui::vec2(w, h),
-            );
-            let r2 = Rect::from_center_size(
-                center + vec2(3.25, 0.0) * s,
-                egui::vec2(w, h),
-            );
-            painter.rect_stroke(r1, 2.0, stroke, egui::StrokeKind::Inside);
-            painter.rect_stroke(r2, 2.0, stroke, egui::StrokeKind::Inside);
-        }
         Icon::Help => {
             painter.circle_stroke(center, 6.5 * s, stroke);
             painter.text(
@@ -162,91 +135,10 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     }
 }
 
-fn paint_logo(painter: &egui::Painter, center: Pos2, s: f32, stroke: Stroke) {
-    // hexagon outline
-    let mut pts = Vec::with_capacity(6);
-    for i in 0..6 {
-        let angle = std::f32::consts::TAU * i as f32 / 6.0 - std::f32::consts::FRAC_PI_6;
-        pts.push(center + vec2(angle.cos(), angle.sin()) * 7.0 * s);
-    }
-    for i in 0..6 {
-        painter.line_segment([pts[i], pts[(i + 1) % 6]], stroke);
-    }
-    // prompt chevron ">"
-    line(
-        painter,
-        center + vec2(-3.0, -2.0) * s,
-        center + vec2(-0.5, 0.5) * s,
-        stroke,
-    );
-    line(
-        painter,
-        center + vec2(-0.5, 0.5) * s,
-        center + vec2(-3.0, 3.0) * s,
-        stroke,
-    );
-    // underscore
-    line(
-        painter,
-        center + vec2(0.5, 2.5) * s,
-        center + vec2(3.0, 2.5) * s,
-        stroke,
-    );
-}
-
 fn line(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
     painter.line_segment([a, b], stroke);
 }
 
 fn vec2(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
-}
-
-/// Button with icon + text label, drawn manually for precise alignment.
-pub fn labeled_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    color: Color32,
-    accent_border: Option<Color32>,
-) -> egui::Response {
-    let font_id = egui::FontId::proportional(12.0);
-    let text_galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font_id.clone(), color);
-    let icon_size = 13.0;
-    let pad_x = 10.0;
-    let gap = 6.0;
-    let height = 24.0;
-    let width = pad_x + icon_size + gap + text_galley.size().x + pad_x;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-
-    let bg = if response.hovered() {
-        Color32::from_white_alpha(14)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 5.0, bg);
-    if let Some(border) = accent_border {
-        ui.painter().rect_stroke(
-            rect,
-            5.0,
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-    }
-
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
-        Vec2::splat(icon_size),
-    );
-    paint(&ui.painter(), icon, icon_rect, color);
-
-    let text_pos = Pos2::new(
-        rect.left() + pad_x + icon_size + gap,
-        rect.center().y - text_galley.size().y * 0.5,
-    );
-    ui.painter().galley(text_pos, text_galley, color);
-
-    response
 }
