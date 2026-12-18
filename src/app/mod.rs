@@ -223,6 +223,17 @@ impl Pane {
     }
 
     fn new(id: usize, pty: PtyHandle, cols: usize, rows: usize, theme: &Theme) -> Self {
+        Self::new_with_history(id, pty, cols, rows, theme, VecDeque::new())
+    }
+
+    fn new_with_history(
+        id: usize,
+        pty: PtyHandle,
+        cols: usize,
+        rows: usize,
+        theme: &Theme,
+        history: VecDeque<String>,
+    ) -> Self {
         let mut term = Terminal::new(cols, rows);
         term.apply_theme(theme);
         Self {
@@ -230,7 +241,7 @@ impl Pane {
             term,
             pty,
             line: String::new(),
-            history: VecDeque::new(),
+            history,
             suggestion: None,
             sel_start: None,
             sel_end: None,
@@ -264,7 +275,7 @@ impl Pane {
         }
         self.history.retain(|h| h != &trimmed);
         self.history.push_front(trimmed);
-        while self.history.len() > 80 {
+        while self.history.len() > 2000 {
             self.history.pop_back();
         }
     }
@@ -304,10 +315,10 @@ impl Pane {
             self.suggestion = None;
             return;
         }
-        // Suggest only from commands previously executed in this pane.
-        // This avoids proposing random/system commands the user never ran.
-        // Matching is case-sensitive and prefix-based over the full command line,
-        // so multi-word commands (e.g. "git status") can be suggested too.
+        // Suggest from shell history (preloaded from HISTFILE/shell history files)
+        // plus commands executed in this pane. Matching is case-sensitive and
+        // prefix-based over the full command line, so multi-word commands
+        // (e.g. "ssh host -p 2222") can be suggested too.
         self.suggestion = self
             .history
             .iter()
@@ -318,7 +329,19 @@ impl Pane {
 
 impl Tab {
     fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize, id: u64) -> Self {
-        let pane = Pane::new(0, pty, cols, rows, theme);
+        Self::new_with_history(pty, cols, rows, theme, index, id, load_shell_history())
+    }
+
+    fn new_with_history(
+        pty: PtyHandle,
+        cols: usize,
+        rows: usize,
+        theme: &Theme,
+        index: usize,
+        id: u64,
+        history: VecDeque<String>,
+    ) -> Self {
+        let pane = Pane::new_with_history(0, pty, cols, rows, theme, history);
         Self {
             id,
             panes: vec![pane],
@@ -648,7 +671,18 @@ impl GlyphApp {
                     PaneNode::split_leaf(&mut tab.root, tab.active_pane_id, id, vertical);
                     id
                 };
-                self.tabs[self.active].panes.push(Pane::new(new_id, pty, cols, rows, &theme));
+                let history = self
+                    .active_pane()
+                    .history
+                    .clone();
+                self.tabs[self.active].panes.push(Pane::new_with_history(
+                    new_id,
+                    pty,
+                    cols,
+                    rows,
+                    &theme,
+                    history,
+                ));
                 self.tabs[self.active].active_pane_id = new_id;
                 let pane = self.tabs[self.active].panes.last().unwrap();
                 self.wire_pty_wake(&pane.pty);
@@ -2709,10 +2743,61 @@ impl GlyphApp {
                     pane.sel_end = Some(cell);
                 }
             }
-            if pane_resp.dragged() {
-                if let Some(pos) = pane_resp.interact_pointer_pos() {
-                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
-                    pane.sel_end = Some(cell);
+            // Extend selection while dragging. Also auto-scroll when the pointer is
+            // held above/below the grid so drag-selection can reach scrollback lines.
+            let selection_drag_active = pane.sel_start.is_some()
+                && ui.input(|i| i.pointer.primary_down())
+                && (pane_resp.dragged() || pane_resp.is_pointer_button_down_on());
+            if selection_drag_active {
+                if let Some(pos) = ui.input(|i| {
+                    i.pointer
+                        .interact_pos()
+                        .or_else(|| i.pointer.latest_pos())
+                        .or_else(|| i.pointer.hover_pos())
+                }) {
+                    let top_edge = origin.y;
+                    let bottom_edge = origin.y + rows as f32 * cell_h;
+                    let outside_vertically = pos.y < top_edge || pos.y > bottom_edge;
+                    let moved = pane_resp.dragged() || outside_vertically
+                        || pane.sel_start != pane.sel_end;
+                    if moved {
+                        let mut scroll_delta_rows: isize = 0;
+                        let can_scroll = pane.term.alt_screen.is_none();
+                        if can_scroll && pos.y < top_edge && pane.term.scroll_offset < pane.term.scrollback.len() {
+                            let dist = (top_edge - pos.y).max(0.0);
+                            let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
+                            let before = pane.term.scroll_offset;
+                            pane.term.scroll_view_up(lines);
+                            scroll_delta_rows = (pane.term.scroll_offset - before) as isize;
+                        } else if can_scroll && pos.y > bottom_edge && pane.term.scroll_offset > 0 {
+                            let dist = (pos.y - bottom_edge).max(0.0);
+                            let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
+                            let before = pane.term.scroll_offset;
+                            pane.term.scroll_view_down(lines);
+                            scroll_delta_rows = pane.term.scroll_offset as isize - before as isize;
+                        }
+
+                        // Selection coordinates are in visible-grid rows. When the view
+                        // scrolls, anchor the start to the same content by shifting it too.
+                        if scroll_delta_rows != 0 {
+                            if let Some(start) = pane.sel_start {
+                                let r = start.row as isize + scroll_delta_rows;
+                                let r = r.clamp(0, rows.saturating_sub(1) as isize) as usize;
+                                pane.sel_start = Some(CellPos { row: r, col: start.col });
+                            }
+                        }
+
+                        let clamped_y = pos.y.clamp(origin.y, bottom_edge - 0.001);
+                        let clamped_pos = egui::pos2(pos.x, clamped_y);
+                        let cell = pos_to_cell(clamped_pos, origin, cell_w, cell_h, cols, rows);
+                        pane.sel_end = Some(cell);
+
+                        if outside_vertically {
+                            // Keep repainting while the pointer is held outside the grid
+                            // so scrolling continues even without pointer movement.
+                            ui.ctx().request_repaint();
+                        }
+                    }
                 }
             }
             if pane_resp.drag_stopped() {
@@ -4343,6 +4428,226 @@ fn window_control_button(
         WindowControl::Maximize => "Maximizar / Restaurar",
         WindowControl::Close => "Cerrar",
     })
+}
+
+fn load_shell_history() -> VecDeque<String> {
+    static CACHE: std::sync::OnceLock<VecDeque<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(load_shell_history_uncached).clone()
+}
+
+fn load_shell_history_uncached() -> VecDeque<String> {
+    let home = match std::env::var_os("HOME") {
+        Some(h) => std::path::PathBuf::from(h),
+        None => return VecDeque::new(),
+    };
+
+    let mut candidates: Vec<(std::path::PathBuf, &str)> = Vec::new();
+    if let Ok(histfile) = std::env::var("HISTFILE") {
+        let p = std::path::PathBuf::from(&histfile);
+        let fmt = history_format_for_path(&p);
+        candidates.push((p, fmt));
+    }
+
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let shell_name = shell.rsplit('/').next().unwrap_or(&shell);
+    match shell_name {
+        "zsh" => {
+            candidates.push((home.join(".zsh_history"), "zsh"));
+            candidates.push((home.join(".bash_history"), "plain"));
+            candidates.push((home.join(".local/share/fish/fish_history"), "fish"));
+        }
+        "fish" => {
+            candidates.push((home.join(".local/share/fish/fish_history"), "fish"));
+            candidates.push((home.join(".zsh_history"), "zsh"));
+            candidates.push((home.join(".bash_history"), "plain"));
+        }
+        _ => {
+            candidates.push((home.join(".bash_history"), "plain"));
+            candidates.push((home.join(".zsh_history"), "zsh"));
+            candidates.push((home.join(".local/share/fish/fish_history"), "fish"));
+        }
+    }
+
+    let mut seen_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    let mut merged_newest_first: Vec<String> = Vec::new();
+    let mut seen_cmds: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // Candidates are in priority order (HISTFILE, then current shell history).
+    // For each file we keep the most recent occurrence of a command, then merge
+    // by priority so the actual shell history wins over fallback files.
+    for (path, fmt) in candidates {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen_paths.insert(key) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue; };
+        let start = bytes.len().saturating_sub(256 * 1024);
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        let text = if start > 0 {
+            text.split_once('\n').map(|(_, rest)| rest).unwrap_or(&text)
+        } else {
+            &text
+        };
+        let fmt = detect_history_format(text, fmt);
+
+        let mut file_cmds: Vec<String> = Vec::new();
+        for cmd in parse_history_text(text, fmt) {
+            let trimmed = cmd.trim();
+            if trimmed.is_empty() || trimmed.contains('\n') || is_sensitive_command(trimmed) {
+                continue;
+            }
+            file_cmds.push(trimmed.to_string());
+        }
+        // Dedup within file keeping the last (most recent) occurrence.
+        let mut seen_in_file: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut file_newest_first: Vec<String> = Vec::new();
+        for cmd in file_cmds.into_iter().rev() {
+            if seen_in_file.insert(cmd.clone()) {
+                file_newest_first.push(cmd);
+            }
+        }
+
+        for cmd in file_newest_first {
+            if seen_cmds.insert(cmd.clone()) {
+                merged_newest_first.push(cmd);
+                if merged_newest_first.len() >= 2000 {
+                    return VecDeque::from(merged_newest_first);
+                }
+            }
+        }
+    }
+
+    VecDeque::from(merged_newest_first)
+}
+
+fn history_format_for_path(path: &std::path::Path) -> &'static str {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name == "fish_history" || name.ends_with("fish_history") {
+        "fish"
+    } else if name.contains("zsh") {
+        "zsh"
+    } else if name.contains("bash") {
+        "plain"
+    } else {
+        "auto"
+    }
+}
+
+fn detect_history_format(text: &str, hint: &str) -> &'static str {
+    match hint {
+        "fish" => return "fish",
+        "zsh" => return "zsh",
+        "plain" => return "plain",
+        _ => {}
+    }
+    // Auto-detect from content.
+    for line in text.lines().take(20) {
+        let l = line.trim_start();
+        if l.starts_with("- cmd: ") {
+            return "fish";
+        }
+        if l.starts_with(": ") && l.contains(';') {
+            // zsh extended history: ": 1710000000:0;command"
+            let after = l.strip_prefix(": ").unwrap_or(l);
+            let head: String = after.chars().take(20).collect();
+            if let Some((ts, _)) = head.split_once(';') {
+                if !ts.is_empty() && ts.chars().all(|c| c.is_ascii_digit() || c == ':') {
+                    return "zsh";
+                }
+            }
+        }
+    }
+    "plain"
+}
+
+fn parse_history_text(text: &str, fmt: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    match fmt {
+        "zsh" => {
+            let mut pending: Option<String> = None;
+            for line in text.lines() {
+                if let Some(mut p) = pending.take() {
+                    if line.ends_with('\\') {
+                        p.push_str(line.trim_end_matches('\\'));
+                        p.push('\n');
+                        pending = Some(p);
+                    } else {
+                        p.push_str(line);
+                        if !p.trim().is_empty() {
+                            out.push(p);
+                        }
+                    }
+                    continue;
+                }
+
+                let cmd = if line.starts_with(": ") {
+                    line.splitn(2, ';').nth(1).unwrap_or(line)
+                } else {
+                    line
+                };
+                if cmd.ends_with('\\') {
+                    let mut p = cmd.trim_end_matches('\\').to_string();
+                    p.push('\n');
+                    pending = Some(p);
+                } else if !cmd.trim().is_empty() {
+                    out.push(cmd.to_string());
+                }
+            }
+            if let Some(p) = pending {
+                if !p.trim().is_empty() {
+                    out.push(p);
+                }
+            }
+        }
+        "fish" => {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("- cmd: ") {
+                    let cmd = fish_unescape_history(rest);
+                    if !cmd.trim().is_empty() {
+                        out.push(cmd);
+                    }
+                }
+            }
+        }
+        _ => {
+            for line in text.lines() {
+                let l = line.trim_end();
+                if l.is_empty() {
+                    continue;
+                }
+                // bash can write timestamps as "#1234567890" when HISTTIMEFORMAT is set
+                if l.starts_with('#') && l[1..].chars().all(|c| c.is_ascii_digit()) && !l[1..].is_empty() {
+                    continue;
+                }
+                out.push(l.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn fish_unescape_history(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn is_sensitive_command(cmd: &str) -> bool {
@@ -6270,6 +6575,22 @@ mod tests {
         assert_eq!(parse_hex_color("00ff00"), Some(Color32::from_rgb(0, 255, 0)));
         assert_eq!(parse_hex_color("#gg0000"), None);
         assert_eq!(parse_hex_color("#123"), None);
+    }
+
+    #[test]
+    fn parse_history_supports_zsh_fish_and_plain() {
+        let zsh = ": 1710000000:0;ssh pinguino@servidor.cogny.es -p 2222\n: 1710000001:0;git status\n";
+        let parsed = parse_history_text(zsh, "zsh");
+        assert_eq!(parsed, vec!["ssh pinguino@servidor.cogny.es -p 2222".to_string(), "git status".to_string()]);
+
+        let fish = "- cmd: ssh pinguino@servidor.cogny.es -p 2222\n  when: 1710000000\n- cmd: echo hello\\nworld\n  when: 1710000001\n";
+        let parsed = parse_history_text(fish, "fish");
+        assert_eq!(parsed[0], "ssh pinguino@servidor.cogny.es -p 2222");
+        assert_eq!(parsed[1], "echo hello\nworld");
+
+        let plain = "ls -la\nssh pinguino@servidor.cogny.es -p 2222\n";
+        let parsed = parse_history_text(plain, "plain");
+        assert_eq!(parsed[1], "ssh pinguino@servidor.cogny.es -p 2222");
     }
 
     #[test]

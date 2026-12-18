@@ -867,6 +867,16 @@ impl Terminal {
                     self.cursor.col = 0;
                     self.newline();
                 } else {
+                    // DECAWM off: keep cursor at last column and overwrite there.
+                    // A wide char can't fit in the last column, so replace it with a space.
+                    let row = self.cursor.row.min(self.rows - 1);
+                    let col = self.cursor.col.min(self.cols - 1);
+                    self.clear_wide_overlap(row, col);
+                    let mut sp = self.current_cell(' ', 1);
+                    sp.c = ' ';
+                    sp.width = 1;
+                    self.screen[row][col] = sp;
+                    self.cursor.col = col;
                     return;
                 }
             }
@@ -891,13 +901,23 @@ impl Terminal {
                     self.cursor.col = 0;
                     self.newline();
                 }
+                // DECAWM off: overwrite the last column.
                 self.wrap_pending = false;
             }
             let row = self.cursor.row.min(self.rows - 1);
             let col = self.cursor.col.min(self.cols - 1);
+            // When DECAWM is off and we're at the right margin, keep overwriting
+            // the last column instead of dropping characters.
+            if !self.auto_wrap && self.cursor.col + 1 >= self.cols {
+                self.clear_wide_overlap(row, col);
+                self.screen[row][col] = self.current_cell(c, 1);
+                self.cursor.col = col;
+                return;
+            }
             self.clear_wide_overlap(row, col);
             self.screen[row][col] = self.current_cell(c, 1);
             if col + 1 >= self.cols {
+                self.cursor.col = col;
                 self.wrap_pending = self.auto_wrap;
             } else {
                 self.cursor.col = col + 1;
@@ -2121,6 +2141,26 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decawm_off_overwrites_last_column() {
+        let mut t = Terminal::new(5, 2);
+        t.advance_bytes(b"\x1b[?7l"); // DECAWM off
+        t.advance_bytes(b"ABCDEFG");
+        let lines = t.visible_lines();
+        let s: String = lines[0].0.iter().take(5).map(|c| c.c).collect();
+        assert_eq!(s, "ABCDG");
+    }
+
+    #[test]
+    fn cr_and_el_do_not_leave_garbled_tail() {
+        let mut t = Terminal::new(20, 2);
+        t.advance_bytes(b"Eliminando viejo...\r\x1b[KListo");
+        let lines = t.visible_lines();
+        let s: String = lines[0].0.iter().take(20).map(|c| c.c).collect();
+        assert_eq!(&s[..5], "Listo");
+        assert!(s[5..].trim().is_empty());
+    }
 
     #[test]
     fn prints_basic_text() {
