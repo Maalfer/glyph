@@ -69,26 +69,28 @@ jobs:
     needs: prepare
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'linux' }}
     runs-on: ubuntu-latest
+    # Keep the Linux ABI independent of the hosted runner image.
+    container: rust:1-bookworm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Linux dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libgl1-mesa-dev libegl1-mesa-dev \
             libwayland-dev libxkbcommon-dev \
-            dpkg-dev fakeroot
-
-      - uses: dtolnay/rust-toolchain@stable
+            dpkg-dev
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-bookworm
 
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package .deb
         shell: bash
@@ -111,9 +113,31 @@ jobs:
           install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
           install -m 0644 assets/logo.png "$PKGDIR/usr/share/pixmaps/${APP_NAME}.png"
 
+          # dpkg-shlibdeps needs a source control file even in stdout mode.
+          mkdir -p debian
+          cat > debian/control <<EOF
+          Source: ${APP_NAME}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+
+          Package: ${APP_NAME}
+          Architecture: ${ARCH}
+          Description: Glyph Terminal
+          EOF
+          DEPS=$(dpkg-shlibdeps -O -e"$PKGDIR/usr/bin/${BIN_NAME}" | sed -n 's/^shlibs:Depends=//p')
+          echo "Detected dependencies: $DEPS"
+          if [[ ! "$DEPS" =~ libc6\ \(\>=[[:space:]]+([0-9.]+) ]]; then
+            echo "Missing versioned libc6 dependency" >&2
+            exit 1
+          fi
+          dpkg --compare-versions "${BASH_REMATCH[1]}" le 2.36 || {
+            echo "Binary exceeds the Bookworm glibc baseline" >&2
+            exit 1
+          }
+
           cat > "$PKGDIR/DEBIAN/control" <<EOF
           Package: ${APP_NAME}
           Version: ${VERSION}
+          Depends: ${DEPS}
           Section: utils
           Priority: optional
           Architecture: ${ARCH}
@@ -150,7 +174,7 @@ jobs:
           chmod 0755 "$PKGDIR/DEBIAN/postinst"
 
           mkdir -p dist
-          fakeroot dpkg-deb --build "$PKGDIR" "dist/${APP_NAME}_${VERSION}_${ARCH}.deb"
+          dpkg-deb --root-owner-group --build "$PKGDIR" "dist/${APP_NAME}_${VERSION}_${ARCH}.deb"
           cp "target/release/${BIN_NAME}" "dist/${APP_NAME}-linux-x86_64"
 
       - name: Upload Linux artifacts
