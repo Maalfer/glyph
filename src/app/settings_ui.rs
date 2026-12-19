@@ -220,7 +220,7 @@ impl GlyphApp {
         }
     }
 
-    /// Settings page: visual settings (font size, cursor, prompt, tabs).
+    /// Settings page: visual settings (font size, cursor, prompt).
     pub(super) fn settings_page_apariencia(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
         ui.label(
             RichText::new("Apariencia")
@@ -229,7 +229,7 @@ impl GlyphApp {
                 .size(14.0),
         );
         ui.label(
-            RichText::new("Fuente, cursor, prompt y pestañas.")
+            RichText::new("Fuente, cursor y prompt.")
                 .color(c.muted)
                 .size(11.5),
         );
@@ -338,21 +338,6 @@ impl GlyphApp {
                 render_prompt_preview(ui, &self.prompt_style, &prompt_colors(&self.theme));
             }
         });
-        ui.add_space(8.0);
-
-        settings_section(ui, "Pestañas", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Doble clic en una pestaña para renombrarla y cambiar su color en el mismo editor.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
-            if ui.button("Abrir editor de pestaña").clicked() {
-                let active = self.active;
-                self.open_tab_edit_modal(active);
-            }
-        });
     }
 
     /// Settings page: behavior settings (startup dir, shell, selection,
@@ -365,7 +350,7 @@ impl GlyphApp {
                 .size(14.0),
         );
         ui.label(
-            RichText::new("Comportamiento de la terminal: arranque, shell y selección.")
+            RichText::new("Comportamiento de la terminal: arranque, shell, selección e historial.")
                 .color(c.muted)
                 .size(11.5),
         );
@@ -478,25 +463,38 @@ impl GlyphApp {
 
         settings_section(ui, "Scrollback", c, |ui| {
             ui.label(
-                RichText::new("Líneas de historial que conserva cada panel.")
-                    .color(c.muted)
-                    .size(11.5),
+                RichText::new(
+                    "Líneas de historial que conservan todos los paneles; el cambio se aplica al instante.",
+                )
+                .color(c.muted)
+                .size(11.5),
             );
             ui.add_space(4.0);
-            ui.label(RichText::new(format!("Líneas máximas: {}", self.active_pane().term.max_scrollback)).color(c.text));
+            let current = self.active_pane().term.max_scrollback;
             ui.horizontal(|ui| {
-                if ui.button("2000").clicked() {
-                    self.active_pane_mut().term.max_scrollback = 2000;
-                    self.save_settings();
+                for n in [2000usize, 5000, 10000] {
+                    let selected = current == n;
+                    if ui
+                        .selectable_label(
+                            selected,
+                            RichText::new(format!("{n}"))
+                                .color(if selected { c.accent } else { c.text }),
+                        )
+                        .clicked()
+                    {
+                        for tab in &mut self.tabs {
+                            for pane in &mut tab.panes {
+                                pane.term.max_scrollback = n;
+                            }
+                        }
+                        self.save_settings();
+                    }
                 }
-                if ui.button("5000").clicked() {
-                    self.active_pane_mut().term.max_scrollback = 5000;
-                    self.save_settings();
-                }
-                if ui.button("10000").clicked() {
-                    self.active_pane_mut().term.max_scrollback = 10000;
-                    self.save_settings();
-                }
+                ui.label(
+                    RichText::new(format!("Actual: {current} líneas"))
+                        .color(c.muted)
+                        .size(11.5),
+                );
             });
         });
     }
@@ -648,6 +646,14 @@ impl GlyphApp {
             self.save_settings();
             self.set_status("Atajos restablecidos".to_string());
         }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Copiar/pegar (Ctrl+Shift+C / V), el zoom con Ctrl+rueda y el cambio rápido de pestaña son fijos y no se pueden reasignar aquí.",
+            )
+            .color(c.muted)
+            .size(11.0),
+        );
     }
 
     /// Settings page: quick help.
@@ -661,7 +667,17 @@ impl GlyphApp {
         ui.add_space(10.0);
 
         settings_section(ui, "Atajos de teclado", c, |ui| {
-            let items: [(String, &str); 17] = [
+            let quick_switch = if cfg!(target_os = "macos") {
+                "⌘1 … ⌘9"
+            } else {
+                "Alt+1 … Alt+9"
+            };
+            let copy_paste = if cfg!(target_os = "macos") {
+                "⌘C / ⌘V (también Ctrl+Shift+C / V)"
+            } else {
+                "Ctrl+Shift+C / V"
+            };
+            let items: [(String, &str); 15] = [
                 (self.shortcuts.binding(Action::NewTab).display(), "Nueva pestaña"),
                 (
                     self.shortcuts.binding(Action::CloseTab).display(),
@@ -675,7 +691,7 @@ impl GlyphApp {
                     ),
                     "Cambiar de pestaña",
                 ),
-                ("Alt+1..9".to_string(), "Ir a pestaña específica"),
+                (quick_switch.to_string(), "Ir a pestaña específica"),
                 (
                     self.shortcuts.binding(Action::RenameTab).display(),
                     "Renombrar pestaña",
@@ -712,11 +728,9 @@ impl GlyphApp {
                     ),
                     "Mover divisores",
                 ),
-                ("Clic derecho".to_string(), "Menú de pestaña"),
-                ("Doble clic en pestaña".to_string(), "Renombrar"),
-                ("Tab".to_string(), "Aceptar sugerencia inline"),
+                ("Tab / →".to_string(), "Aceptar sugerencia inline"),
                 ("↑ / ↓".to_string(), "Historial de comandos"),
-                ("Ctrl+Shift+C / V".to_string(), "Copiar / pegar"),
+                (copy_paste.to_string(), "Copiar / pegar"),
                 (
                     self.shortcuts.binding(Action::OpenSettings).display(),
                     "Abrir ajustes",
@@ -743,8 +757,13 @@ impl GlyphApp {
         settings_section(ui, "Ratón y selección", c, |ui| {
             let items = [
                 ("Arrastrar", "Seleccionar texto"),
-                ("Doble clic", "Renombrar pestaña"),
-                ("Clic derecho", "Menú contextual de pestaña"),
+                ("Doble clic en texto", "Seleccionar palabra"),
+                ("Triple clic", "Seleccionar línea (sin el prompt)"),
+                ("⌘/Win + clic en URL", "Abrir en el navegador"),
+                ("Clic derecho en panel", "Copiar / pegar / limpiar"),
+                ("Doble clic en pestaña", "Renombrar y colorear"),
+                ("Clic derecho en pestaña", "Menú de pestaña"),
+                ("Doble clic en la barra", "Maximizar / restaurar"),
                 ("Scroll", "Desplazar historial"),
                 ("Ctrl+scroll", "Zoom de fuente"),
             ];
@@ -762,14 +781,14 @@ impl GlyphApp {
         settings_section(ui, "Sugerencias inline", c, |ui| {
             ui.label(
                 RichText::new(
-                    "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial y en los ejecutables del PATH.",
+                    "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial de comandos (el de tu shell y el ejecutado en este panel).",
                 )
                 .color(c.text)
                 .size(11.5),
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Pulsa Tab para aceptar la sugerencia, o sigue escribiendo para ignorarla.")
+                RichText::new("Pulsa Tab o → para aceptar la sugerencia (Ctrl+→ acepta solo una palabra), o sigue escribiendo para ignorarla.")
                     .color(c.muted)
                     .size(11.5),
             );
@@ -778,7 +797,7 @@ impl GlyphApp {
 
         settings_section(ui, "Personalización", c, |ui| {
             ui.label(RichText::new("• Temas: 15 temas predefinidos con colores armónicos").color(c.text).size(11.5));
-            ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+=/- o los botones A-/A+").color(c.text).size(11.5));
+            ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+rueda, Ctrl+=/- o los botones A-/A+").color(c.text).size(11.5));
             ui.label(RichText::new("• Pestañas: renombra y asigna colores personalizados").color(c.text).size(11.5));
             ui.label(RichText::new("• Scrollback: hasta 10.000 líneas de historial").color(c.text).size(11.5));
         });
