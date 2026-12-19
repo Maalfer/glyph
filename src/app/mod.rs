@@ -253,6 +253,9 @@ impl GlyphApp {
         }
         set_language(lang);
         self.language = lang;
+        // Cached tab titles ("Nueva Pestaña - …") must re-translate now,
+        // not on the next shell output burst.
+        self.refresh_tab_titles();
         self.save_settings();
         #[cfg(target_os = "macos")]
         crate::macos_window::install_menu(ctx);

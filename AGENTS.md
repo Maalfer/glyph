@@ -17,8 +17,10 @@ cargo build --release    # what CI builds per platform
 cargo run --release      # launch the GUI
 ```
 
-Cross-compile sanity (optional, targets pre-installed):
-`cargo check --target x86_64-unknown-linux-gnu`.
+Cross-compile check (Linux target pre-installed):
+`cargo check --target x86_64-unknown-linux-gnu` — **required whenever you
+touch `#[cfg(target_os = …)]` code** (platform-only paths do not compile on
+macOS builds and macOS `cargo check` will not catch it).
 The Windows target fails locally in `build.rs` (needs `llvm-rc` for the icon
 embed) — pre-existing, CI covers Windows natively. Ignore it.
 
@@ -51,7 +53,7 @@ embed) — pre-existing, CI covers Windows natively. Ignore it.
 - **Sensitive input stays out of history** (`is_sensitive_command`,
   `looks_like_password_prompt` in `app/history.rs`).
 - **URLs**: only http(s) opened externally, via absolute system paths
-  (`session.rs`/`app/urls.rs`); OSC 52 clipboard is write-only.
+  (`app/urls.rs`); OSC 52 clipboard is write-only.
 - **Parser never writes the PTY**: replies accumulate in
   `Terminal::responses`; `drain_ptys` flushes them.
 - **`config.conf` is user data**: keep the `*_version` migration pattern,
