@@ -231,6 +231,8 @@ fn command_history_preference_survives_restart() {
     let loaded = parse_config(&config_text(&cfg));
     assert!(!loaded.command_history);
     assert!(loaded.copy_on_select);
+    cfg.command_history = true;
+    assert!(parse_config(&config_text(&cfg)).command_history);
 }
 
 #[cfg(test)]

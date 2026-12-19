@@ -454,9 +454,9 @@ impl GlyphApp {
         ui.add_space(8.0);
 
         settings_section(ui, tr(Msg::CommandHistoryTitle), c, |ui| {
-            let mut enabled = self.shell_history.0.is_some();
-            if ui.checkbox(&mut enabled, tr(Msg::CommandHistoryToggle)).changed() {
-                self.shell_history = super::history::CommandHistory::load(enabled, super::history::load_shell_history);
+            let mut disabled = self.shell_history.0.is_none();
+            if ui.checkbox(&mut disabled, tr(Msg::CommandHistoryToggle)).changed() {
+                self.shell_history = super::history::CommandHistory::load(!disabled, super::history::load_shell_history);
                 for tab in &mut self.tabs {
                     for pane in &mut tab.panes {
                         pane.history = self.shell_history.clone();
