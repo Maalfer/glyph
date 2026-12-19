@@ -58,11 +58,11 @@ pub(super) fn short_cwd_name(path: &str) -> String {
         }
     }
     let normalized = path.replace('\\', "/");
+    // `next_back` walks the segments from the end: the short name is the
+    // last non-empty segment, so there is no need to scan from the front.
     normalized
         .trim_end_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .last()
+        .split('/').rfind(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| path.to_string())
 }

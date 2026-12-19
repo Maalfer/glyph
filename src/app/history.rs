@@ -160,7 +160,7 @@ fn parse_history_text(text: &str, fmt: &str) -> Vec<String> {
                 }
 
                 let cmd = if line.starts_with(": ") {
-                    line.splitn(2, ';').nth(1).unwrap_or(line)
+                    line.split_once(';').map(|x| x.1).unwrap_or(line)
                 } else {
                     line
                 };
@@ -227,16 +227,6 @@ fn fish_unescape_history(s: &str) -> String {
 
 pub(super) fn is_sensitive_command(cmd: &str) -> bool {
     let l = cmd.to_lowercase();
-    // Direct secret/password entry patterns
-    let sensitive_prefixes = [
-        "sudo -s", "sudo su", "su ", "su\n", "passwd", "sshpass ",
-        "mysql ", "psql ", "redis-cli -a", "gpg --passphrase",
-    ];
-    if sensitive_prefixes.iter().any(|p| l.starts_with(p)) {
-        // allow normal sudo command recording? no, the password is entered later; command itself is fine
-        // but keep only obvious sensitive commands
-    }
-
     // Never store commands that likely contain secrets/tokens/passwords inline
     let patterns = [
         "password=", "passwd=", "pwd=", "token=", "secret=", "api_key=", "apikey=",

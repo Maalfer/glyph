@@ -78,7 +78,7 @@ pub(super) fn config_path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").ok()?;
-        return Some(std::path::PathBuf::from(home).join("Library/Application Support/GlyphTerminal/config.conf"));
+        Some(std::path::PathBuf::from(home).join("Library/Application Support/GlyphTerminal/config.conf"))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -127,7 +127,7 @@ pub(super) fn load_config() -> AppConfig {
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
-            "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
+            "cursor_style" => cfg.cursor_style = normalize_cursor_style(v),
             "cursor_style_version" => cursor_style_versioned = true,
             "shortcuts_version" => shortcuts_versioned = v.trim() == "2",
             "window_width" => if let Ok(v) = v.trim().parse::<f32>() { cfg.window_width = v.clamp(400.0, 20_000.0); },
@@ -135,7 +135,7 @@ pub(super) fn load_config() -> AppConfig {
             "window_maximized" => cfg.window_maximized = v.trim() == "true",
             "window_fullscreen" => cfg.window_fullscreen = v.trim() == "true",
             "glyph_prompt" => cfg.glyph_prompt = v.trim() == "true",
-            "prompt_style" => cfg.prompt_style = normalize_prompt_style(&v),
+            "prompt_style" => cfg.prompt_style = normalize_prompt_style(v),
             _ => {}
         }
     }
@@ -257,24 +257,12 @@ pub(crate) fn ensure_shell_integration(
     std::fs::create_dir_all(&dir).ok()?;
 
     let colors = prompt_colors(theme);
-    let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
     let style = normalize_prompt_style(style);
 
-    let mut zsh = zsh_integration(&colors, &style);
-    let mut bash = bash_integration(&colors, &style);
-    for (token, color) in [
-        ("@C_MUTED@", colors.muted),
-        ("@C_USER@", colors.user),
-        ("@C_DIR@", colors.dir),
-        ("@C_GIT@", colors.git),
-        ("@C_BRANCH@", colors.branch),
-        ("@C_OK@", colors.ok),
-        ("@C_ERR@", colors.err),
-    ] {
-        let value = rgb(color);
-        zsh = zsh.replace(token, &value);
-        bash = bash.replace(token, &value);
-    }
+    // The integration builders expand the @C_*@ color tokens themselves,
+    // so the generated scripts come out ready to write.
+    let zsh = zsh_integration(&colors, &style);
+    let bash = bash_integration(&colors, &style);
 
     std::fs::write(dir.join(".zshrc"), zsh).ok()?;
     std::fs::write(
@@ -610,25 +598,28 @@ pub(super) fn login_profile_snippet() -> &'static str {
     }
 }
 
-pub(super) fn zsh_integration(colors: &PromptColors, style: &str) -> String {
+/// Expand the `@C_*@` palette tokens, `@STYLE@` and `@LOGIN_PROFILE@` of a
+/// prompt template with the colors of the active theme.
+fn expand_tokens(template: &str, colors: &PromptColors, style: &str) -> String {
     let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
-    let inject = |template: &str| -> String {
-        let mut out = template.to_string();
-        for (token, color) in [
-            ("@C_MUTED@", colors.muted),
-            ("@C_USER@", colors.user),
-            ("@C_DIR@", colors.dir),
-            ("@C_GIT@", colors.git),
-            ("@C_BRANCH@", colors.branch),
-            ("@C_OK@", colors.ok),
-            ("@C_ERR@", colors.err),
-        ] {
-            let value = rgb(color);
-            out = out.replace(token, &value);
-        }
-        out = out.replace("@STYLE@", style);
-        out.replace("@LOGIN_PROFILE@", login_profile_snippet())
-    };
+    let mut out = template.to_string();
+    for (token, color) in [
+        ("@C_MUTED@", colors.muted),
+        ("@C_USER@", colors.user),
+        ("@C_DIR@", colors.dir),
+        ("@C_GIT@", colors.git),
+        ("@C_BRANCH@", colors.branch),
+        ("@C_OK@", colors.ok),
+        ("@C_ERR@", colors.err),
+    ] {
+        let value = rgb(color);
+        out = out.replace(token, &value);
+    }
+    out = out.replace("@STYLE@", style);
+    out.replace("@LOGIN_PROFILE@", login_profile_snippet())
+}
+
+pub(super) fn zsh_integration(colors: &PromptColors, style: &str) -> String {
     let body = match style {
         "minimal" => ZSH_MINIMAL,
         "flecha" => ZSH_FLECHA,
@@ -636,28 +627,14 @@ pub(super) fn zsh_integration(colors: &PromptColors, style: &str) -> String {
         "bloque" => ZSH_BLOQUE,
         _ => ZSH_GLYPH,
     };
-    format!("{}\n{}", inject(ZSH_SHARED), inject(body))
+    format!(
+        "{}\n{}",
+        expand_tokens(ZSH_SHARED, colors, style),
+        expand_tokens(body, colors, style)
+    )
 }
 
 pub(super) fn bash_integration(colors: &PromptColors, style: &str) -> String {
-    let rgb = |c: Color32| format!("38;2;{};{};{}", c.r(), c.g(), c.b());
-    let inject = |template: &str| -> String {
-        let mut out = template.to_string();
-        for (token, color) in [
-            ("@C_MUTED@", colors.muted),
-            ("@C_USER@", colors.user),
-            ("@C_DIR@", colors.dir),
-            ("@C_GIT@", colors.git),
-            ("@C_BRANCH@", colors.branch),
-            ("@C_OK@", colors.ok),
-            ("@C_ERR@", colors.err),
-        ] {
-            let value = rgb(color);
-            out = out.replace(token, &value);
-        }
-        out = out.replace("@STYLE@", style);
-        out.replace("@LOGIN_PROFILE@", login_profile_snippet())
-    };
     let body = match style {
         "minimal" => BASH_MINIMAL,
         "flecha" => BASH_FLECHA,
@@ -665,7 +642,11 @@ pub(super) fn bash_integration(colors: &PromptColors, style: &str) -> String {
         "bloque" => BASH_BLOQUE,
         _ => BASH_GLYPH,
     };
-    format!("{}\n{}", inject(BASH_SHARED), inject(body))
+    format!(
+        "{}\n{}",
+        expand_tokens(BASH_SHARED, colors, style),
+        expand_tokens(body, colors, style)
+    )
 }
 
 

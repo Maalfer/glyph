@@ -108,35 +108,37 @@ pub(super) fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) 
 
 pub(super) fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
     let (start, end) = normalize_selection(start, end);
-    let lines = term.visible_lines();
+    // Zero-clone view of the visible grid: extraction runs on every
+    // drag-stop (and on every double-click with "copy on select"), so
+    // cloning the whole visible grid per call was wasted work.
+    let lines = term.visible_lines_ref();
     let mut out = String::new();
-    for row in start.row..=end.row.min(lines.len().saturating_sub(1)) {
-        let line = &lines[row].0;
+    let last_row = end.row.min(lines.len().saturating_sub(1));
+    for (row, entry) in lines
+        .iter()
+        .enumerate()
+        .take(last_row + 1)
+        .skip(start.row)
+    {
+        let Some(line) = entry.0 else { continue };
         let c0 = if row == start.row { start.col } else { 0 };
         let c1 = if row == end.row {
             end.col.min(line.len().saturating_sub(1))
         } else {
             line.len().saturating_sub(1)
         };
-        if line.is_empty() {
-            continue;
-        }
         let mut s = String::new();
-        for c in c0..=c1.min(line.len().saturating_sub(1)) {
-            line[c].push_text(&mut s);
+        if c0 <= c1 {
+            for cell in &line[c0..=c1] {
+                cell.push_text(&mut s);
+            }
         }
+        while s.ends_with(' ') {
+            s.pop();
+        }
+        out.push_str(&s);
         if row != end.row {
-            while s.ends_with(' ') {
-                s.pop();
-            }
-            out.push_str(&s);
             out.push('\n');
-        } else {
-            // last line: trim trailing spaces only past selection end intent? keep as selected
-            while s.ends_with(' ') {
-                s.pop();
-            }
-            out.push_str(&s);
         }
     }
     out

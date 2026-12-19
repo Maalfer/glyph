@@ -516,7 +516,7 @@ impl eframe::App for GlyphApp {
                 crate::macos_window::set_dock_icon();
             }
             self.window_focused = focused;
-            if self.dock_icon_frames % 60 == 0 {
+            if self.dock_icon_frames.is_multiple_of(60) {
                 crate::macos_window::set_dock_icon();
             }
             self.dock_icon_frames = self.dock_icon_frames.wrapping_add(1);

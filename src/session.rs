@@ -1,6 +1,9 @@
 use crate::terminal::{Cell, MouseEncoding, MouseMode, Terminal};
 use eframe::egui::Modifiers;
 
+// One parameter per field of the terminal mouse-report protocol: grouping
+// them into a struct would only shift the verbosity to every call site.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_mouse_event(
     mode: MouseMode,
     encoding: MouseEncoding,
@@ -278,7 +281,7 @@ pub fn url_at_cell(term: &Terminal, row: usize, col: usize) -> Option<String> {
                 }
             }
             let mut url = &row_str[start..end];
-            url = url.trim_end_matches(|c| matches!(c, '.' | ',' | ';' | ':' | ')' | ']' | '}' | '\'' | '"'));
+            url = url.trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '\'', '"']);
             let trimmed_end = start + url.len();
             if target_byte >= start && target_byte < trimmed_end && url.len() > scheme.len() {
                 return Some(url.to_string());

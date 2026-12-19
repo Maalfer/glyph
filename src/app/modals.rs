@@ -21,7 +21,7 @@ impl GlyphApp {
             ui.painter()
                 .rect_filled(rect, 5.0, Color32::from_white_alpha(18));
         }
-        icons::paint(&ui.painter(), Icon::Close, rect.shrink(5.0), color);
+        icons::paint(ui.painter(), Icon::Close, rect.shrink(5.0), color);
         resp.on_hover_text("Cerrar (Esc)").clicked()
     }
 
