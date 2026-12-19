@@ -100,9 +100,18 @@ cargo build --release
 
 El binario resultante estará en `target/release/`.
 
-¿Quieres contribuir? Consulta [docs/architecture.md](docs/architecture.md):
-estructura de módulos, flujo de datos y recetas para añadir ajustes, atajos,
-temas o secuencias VT.
+## Contribuir
+
+- **[`AGENTS.md`](AGENTS.md)** — guía operativa para agentes de IA y
+  colaboradores: comandos, protocolo de verificación, invariantes del código
+  y convenciones (minimalista, modular, tests junto al código).
+- **[`docs/architecture.md`](docs/architecture.md)** — estructura de módulos,
+  flujo de datos PTY → parser → render y recetas para añadir ajustes, atajos,
+  temas, secuencias VT o comandos de menú.
+
+Reglas de oro: un módulo = una responsabilidad; mover código verbatim en
+refactors (sin mezclar cambios de comportamiento); `cargo test` + `cargo
+clippy` (0 warnings) + smoke test de la GUI antes de cada commit.
 
 ## Atajos
 

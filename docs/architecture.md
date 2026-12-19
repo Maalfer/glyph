@@ -6,6 +6,10 @@ quien quiera contribuir. Glyph es un emulador de terminal multiplataforma
 para la interfaz y [portable-pty](https://github.com/wez/wezterm) +
 [vte](https://github.com/alacritty/vte) para la emulación.
 
+> **¿Eres un agente de IA?** Lee primero [`AGENTS.md`](../AGENTS.md):
+> protocolo de verificación, invariantes que no debes romper y convenciones
+> de commits. Este documento es la referencia profunda de la arquitectura.
+
 ## Flujo general de datos
 
 ```
