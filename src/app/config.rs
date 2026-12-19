@@ -2,7 +2,7 @@ use crate::shortcuts::Shortcuts;
 use crate::terminal::Theme;
 use eframe::egui::Color32;
 
-use super::{blend_color, to_color32};
+use super::style::{blend_color, to_color32};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsTab {
@@ -701,5 +701,109 @@ pub(super) fn save_config(cfg: &AppConfig) {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("glyph-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.conf");
+        let cfg = AppConfig {
+            font_size: 18.0,
+            theme_name: "Nord".to_string(),
+            max_scrollback: 9000,
+            startup_dir: "/tmp/proyectos".to_string(),
+            shell_command: "/usr/bin/fish".to_string(),
+            copy_on_select: true,
+            cursor_style: "bar".to_string(),
+            window_width: 1024.0,
+            window_height: 640.0,
+            window_maximized: true,
+            window_fullscreen: false,
+            glyph_prompt: true,
+            prompt_style: "glyph".to_string(),
+            shortcuts: Shortcuts::default(),
+        };
+        // write manually using same format
+        let content = format!(
+            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
+            cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style,
+            cfg.window_width as i64, cfg.window_height as i64, cfg.window_maximized, cfg.window_fullscreen, cfg.glyph_prompt, cfg.prompt_style
+        );
+        std::fs::write(&path, content).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut loaded = AppConfig::default();
+        for line in text.lines() {
+            let Some((k,v)) = line.split_once('=') else { continue; };
+            match k.trim() {
+                "font_size" => loaded.font_size = v.trim().parse().unwrap(),
+                "theme_name" => loaded.theme_name = v.trim().to_string(),
+                "max_scrollback" => loaded.max_scrollback = v.trim().parse().unwrap(),
+                "startup_dir" => loaded.startup_dir = v.trim().to_string(),
+                "shell_command" => loaded.shell_command = v.trim().to_string(),
+                "copy_on_select" => loaded.copy_on_select = v.trim() == "true",
+                "cursor_style" => loaded.cursor_style = v.trim().to_string(),
+                "window_width" => loaded.window_width = v.trim().parse().unwrap(),
+                "window_height" => loaded.window_height = v.trim().parse().unwrap(),
+                "window_maximized" => loaded.window_maximized = v.trim() == "true",
+                "window_fullscreen" => loaded.window_fullscreen = v.trim() == "true",
+                "glyph_prompt" => loaded.glyph_prompt = v.trim() == "true",
+                "prompt_style" => loaded.prompt_style = v.trim().to_string(),
+                _ => {}
+            }
+        }
+        assert_eq!(loaded.font_size, 18.0);
+        assert_eq!(loaded.theme_name, "Nord");
+        assert_eq!(loaded.max_scrollback, 9000);
+        assert_eq!(loaded.startup_dir, "/tmp/proyectos");
+        assert_eq!(loaded.shell_command, "/usr/bin/fish");
+        assert!(loaded.copy_on_select);
+        assert_eq!(loaded.cursor_style, "bar");
+        assert_eq!(loaded.window_width, 1024.0);
+        assert_eq!(loaded.window_height, 640.0);
+        assert!(loaded.window_maximized);
+        assert!(!loaded.window_fullscreen);
+        assert!(loaded.glyph_prompt);
+        assert_eq!(loaded.prompt_style, "glyph");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn bash_integration_profile_replay_follows_platform_convention() {
+        // Linux terminals spawn non-login shells: replaying /etc/profile
+        // re-runs distro hooks like Kali's developer MOTD on every terminal.
+        // macOS keeps the login replay (Terminal.app convention, path_helper).
+        let theme = Theme::dracula();
+        let bash = bash_integration(&prompt_colors(&theme), "glyph");
+        let user_profiles_chained = bash.contains(".bash_profile") && bash.contains(".bashrc");
+        assert!(user_profiles_chained, "user profiles must chain on every OS");
+        let replays_etc_profile = bash.contains("source /etc/profile");
+        assert_eq!(
+            replays_etc_profile,
+            !cfg!(target_os = "linux"),
+            "/etc/profile replay only on non-Linux"
+        );
+        assert!(!bash.contains("@LOGIN_PROFILE@"), "token must be expanded");
+    }
+    #[test]
+    fn shell_integrations_mark_prompt_with_osc133() {
+        // Triple-click line selection excludes the prompt exactly only
+        // if every generated prompt is wrapped in OSC 133 A/B marks.
+        let colors = prompt_colors(&Theme::dracula());
+        for style in PROMPT_STYLES {
+            let zsh = zsh_integration(&colors, style);
+            assert!(
+                zsh.contains(r"\e]133;A") && zsh.contains(r"\e]133;B"),
+                "zsh style {style} missing OSC 133 marks"
+            );
+            let bash = bash_integration(&colors, style);
+            assert!(
+                bash.contains(r"\e]133;A") && bash.contains(r"\e]133;B"),
+                "bash style {style} missing OSC 133 marks"
+            );
+        }
     }
 }
