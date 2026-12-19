@@ -2,7 +2,7 @@
 //! suggestion), app mouse reporting and the context menu.
 
 use crate::app::keys::scroll_lines;
-use crate::app::panes::{CellPos, PaneOut};
+use crate::app::panes::{CellPos, Pane, PaneOut};
 use crate::app::mouse::encode_mouse_event;
 use crate::app::selection::{
     ghost_overlaps_text, input_line_text, line_content_range, normalize_selection, pos_to_cell,
@@ -87,278 +87,34 @@ impl GlyphApp {
 
         let bg = to_color32(theme.bg);
 
-        // Wheel: app mouse reporting > alternate scroll > local scrollback
-        if !ctrl && scroll_delta != 0.0 && pane_resp.hovered() {
-            // Turn the smoothed pixel delta into whole lines, keeping the
-            // remainder for the next frame. egui spreads a wheel notch over
-            // many frames; rounding each frame up to a minimum of one line
-            // (and multiplying by 3) made a single notch jump dozens of lines.
-            let lines = scroll_lines(&mut pane.scroll_accum, scroll_delta, cell_h);
-            let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
-            let in_alt = pane.term.alt_screen.is_some();
-            if lines == 0 {
-                // Sub-line movement: just keep accumulating.
-            } else if mouse_reporting {
-                let (mode, enc) = (pane.term.mouse_mode, pane.term.mouse_encoding);
-                let (col, row) = ui
-                    .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
-                    .map(|p| {
-                        let c = pos_to_cell(p, origin, cell_w, cell_h, cols, rows);
-                        (c.col, c.row)
-                    })
-                    .unwrap_or((0, 0));
-                let mods = ui.input(|i| i.modifiers);
-                let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
-                for _ in 0..lines {
-                    if let Some(b) =
-                        encode_mouse_event(mode, enc, button, col, row, true, false, mods)
-                    {
-                        let _ = pane.pty.write(&b);
-                    }
-                    if let Some(b) =
-                        encode_mouse_event(mode, enc, button, col, row, false, false, mods)
-                    {
-                        let _ = pane.pty.write(&b);
-                    }
-                }
-            } else if in_alt {
-                // Alternate scroll: en pantalla alterna la rueda mueve la app
-                let seq: &[u8] = if scroll_delta > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
-                for _ in 0..lines {
-                    let _ = pane.pty.write(seq);
-                }
-            } else if scroll_delta > 0.0 {
-                pane.term.scroll_view_up(lines);
-                pane.sel_start = None;
-                pane.sel_end = None;
-            } else {
-                pane.term.scroll_view_down(lines);
-                pane.sel_start = None;
-                pane.sel_end = None;
-            }
-        }
+        handle_pane_wheel(
+            ui,
+            pane,
+            &pane_resp,
+            ctrl,
+            scroll_delta,
+            origin,
+            cell_w,
+            cell_h,
+            cols,
+            rows,
+        );
 
-        // Mouse reporting: forward clicks/motion to this pane's PTY
-        let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
-        if mouse_reporting {
-            let (pos, mods, pp, pr, sp, sr, mp, mr, pdown) = ui.input(|i| {
-                (
-                    i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
-                    i.modifiers,
-                    i.pointer.primary_pressed(),
-                    i.pointer.primary_released(),
-                    i.pointer.secondary_pressed(),
-                    i.pointer.secondary_released(),
-                    i.pointer.button_pressed(egui::PointerButton::Middle),
-                    i.pointer.button_released(egui::PointerButton::Middle),
-                    i.pointer.primary_down(),
-                )
-            });
-            if let Some(pos) = pos {
-                if rect.contains(pos) {
-                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
-                    let mode = pane.term.mouse_mode;
-                    let enc = pane.term.mouse_encoding;
+        handle_pane_mouse(
+            ui,
+            pane,
+            &pane_resp,
+            rect,
+            origin,
+            cell_w,
+            cell_h,
+            cols,
+            rows,
+            copy_on_select,
+            &mut out,
+        );
 
-                    if pane.last_mouse_cell != Some((cell.col, cell.row)) {
-                        let motion_active = matches!(mode, MouseMode::AnyEvent)
-                            || (matches!(mode, MouseMode::ButtonEvent) && pdown);
-                        if motion_active {
-                            if let Some(b) = encode_mouse_event(
-                                mode, enc, 0, cell.col, cell.row, true, true, mods,
-                            ) {
-                                let _ = pane.pty.write(&b);
-                            }
-                        }
-                        pane.last_mouse_cell = Some((cell.col, cell.row));
-                    }
-
-                    let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
-                    for (button, pressed, released) in buttons {
-                        if pressed {
-                            if let Some(b) = encode_mouse_event(
-                                mode, enc, button, cell.col, cell.row, true, false, mods,
-                            ) {
-                                let _ = pane.pty.write(&b);
-                            }
-                        }
-                        if released {
-                            if let Some(b) = encode_mouse_event(
-                                mode, enc, button, cell.col, cell.row, false, false, mods,
-                            ) {
-                                let _ = pane.pty.write(&b);
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Local selection (only meaningful when the app isn't eating the mouse)
-            // Double-click selects a word; triple-click selects the whole
-            // line content excluding the prompt (like editors, but the
-            // prompt is not part of the command worth copying).
-            if pane_resp.double_clicked() || pane_resp.triple_clicked() {
-                if let Some(pos) = pane_resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos())) {
-                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
-                    let lines = pane.term.visible_lines_ref();
-                    if let Some((Some(line), _)) = lines.get(cell.row) {
-                        let (start, end) = if pane_resp.triple_clicked() {
-                            line_content_range(line)
-                        } else {
-                            word_range_at(line, cell.col)
-                        };
-                        if start != end || (start < line.len() && line[start].c != ' ') {
-                            pane.sel_start = Some(CellPos { row: cell.row, col: start });
-                            pane.sel_end = Some(CellPos { row: cell.row, col: end });
-                            if copy_on_select {
-                                let text = selected_text(
-                                    &pane.term,
-                                    CellPos { row: cell.row, col: start },
-                                    CellPos { row: cell.row, col: end },
-                                );
-                                if !text.trim().is_empty() {
-                                    out.copy_text = Some(text);
-                                }
-                            }
-                        } else {
-                            pane.sel_start = None;
-                            pane.sel_end = None;
-                        }
-                    }
-                }
-            } else if pane_resp.drag_started() {
-                if let Some(pos) = pane_resp.interact_pointer_pos() {
-                    let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
-                    pane.sel_start = Some(cell);
-                    pane.sel_end = Some(cell);
-                }
-            }
-            // Extend selection while dragging. Also auto-scroll when the pointer is
-            // held above/below the grid so drag-selection can reach scrollback lines.
-            let selection_drag_active = pane.sel_start.is_some()
-                && ui.input(|i| i.pointer.primary_down())
-                && (pane_resp.dragged() || pane_resp.is_pointer_button_down_on());
-            if selection_drag_active {
-                if let Some(pos) = ui.input(|i| {
-                    i.pointer
-                        .interact_pos()
-                        .or_else(|| i.pointer.latest_pos())
-                        .or_else(|| i.pointer.hover_pos())
-                }) {
-                    let top_edge = origin.y;
-                    let bottom_edge = origin.y + rows as f32 * cell_h;
-                    let outside_vertically = pos.y < top_edge || pos.y > bottom_edge;
-                    let moved = pane_resp.dragged() || outside_vertically
-                        || pane.sel_start != pane.sel_end;
-                    if moved {
-                        let mut scroll_delta_rows: isize = 0;
-                        let can_scroll = pane.term.alt_screen.is_none();
-                        if can_scroll && pos.y < top_edge && pane.term.scroll_offset < pane.term.scrollback.len() {
-                            let dist = (top_edge - pos.y).max(0.0);
-                            let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
-                            let before = pane.term.scroll_offset;
-                            pane.term.scroll_view_up(lines);
-                            scroll_delta_rows = (pane.term.scroll_offset - before) as isize;
-                        } else if can_scroll && pos.y > bottom_edge && pane.term.scroll_offset > 0 {
-                            let dist = (pos.y - bottom_edge).max(0.0);
-                            let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
-                            let before = pane.term.scroll_offset;
-                            pane.term.scroll_view_down(lines);
-                            scroll_delta_rows = pane.term.scroll_offset as isize - before as isize;
-                        }
-
-                        // Selection coordinates are in visible-grid rows. When the view
-                        // scrolls, anchor the start to the same content by shifting it too.
-                        if scroll_delta_rows != 0 {
-                            if let Some(start) = pane.sel_start {
-                                let r = start.row as isize + scroll_delta_rows;
-                                let r = r.clamp(0, rows.saturating_sub(1) as isize) as usize;
-                                pane.sel_start = Some(CellPos { row: r, col: start.col });
-                            }
-                        }
-
-                        let clamped_y = pos.y.clamp(origin.y, bottom_edge - 0.001);
-                        let clamped_pos = egui::pos2(pos.x, clamped_y);
-                        let cell = pos_to_cell(clamped_pos, origin, cell_w, cell_h, cols, rows);
-                        pane.sel_end = Some(cell);
-
-                        if outside_vertically {
-                            // Keep repainting while the pointer is held outside the grid
-                            // so scrolling continues even without pointer movement.
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                }
-            }
-            if pane_resp.drag_stopped() {
-                let has_sel = match (pane.sel_start, pane.sel_end) {
-                    (Some(s), Some(e)) if s != e => {
-                        !selected_text(&pane.term, s, e).trim().is_empty()
-                    }
-                    _ => false,
-                };
-                if !has_sel {
-                    pane.sel_start = None;
-                    pane.sel_end = None;
-                } else if copy_on_select {
-                    let text = match (pane.sel_start, pane.sel_end) {
-                        (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
-                        _ => String::new(),
-                    };
-                    out.copy_text = Some(text);
-                }
-            }
-            if pane_resp.clicked()
-                && !pane_resp.double_clicked()
-                && !pane_resp.triple_clicked()
-            {
-                pane.sel_start = None;
-                pane.sel_end = None;
-            }
-        }
-
-        // After ↑/↓ history navigation, the shell has redrawn the
-        // recalled line: resync the local mirror from the screen (and
-        // refresh the ghost suggestion from the synced text).
-        if pane.sync_line_from_screen && pane.term.alt_screen.is_none() {
-            pane.sync_line_from_screen = false;
-            let cursor_row = pane.term.cursor.row;
-            pane.line = input_line_text(&pane.term, cursor_row);
-            pane.update_suggestion();
-        }
-
-        // Resync the line mirror from the screen so the ghost suggestion
-        // stays precise: shell-side edits the mirror never sees
-        // (Ctrl-W/U/K, shell Tab completion, mid-line edits) otherwise
-        // make it stale or misaligned. Gated on a detected prompt (or a
-        // blank line) so output lines from running programs are not
-        // mistaken for input. Done before the row loop borrows the
-        // terminal for painting.
-        if !pane.sensitive_input && pane.term.alt_screen.is_none() {
-            let term_row = pane.term.cursor.row.min(pane.term.rows.saturating_sub(1));
-            let prompt_detected = {
-                let row_line = &pane.term.screen[term_row];
-                match row_line.iter().rposition(|c| c.c != ' ') {
-                    Some(end) => {
-                        prompt_content_start(row_line, end).is_some()
-                    }
-                    None => true,
-                }
-            };
-            if prompt_detected {
-                pane.line = input_line_text(&pane.term, term_row);
-                let cursor_at_end = {
-                    let row_line = &pane.term.screen[term_row];
-                    let after = pane.term.cursor.col.min(row_line.len());
-                    !row_line[after..].iter().any(|c| c.c != ' ')
-                };
-                if cursor_at_end {
-                    pane.update_suggestion();
-                } else {
-                    pane.suggestion = None;
-                }
-            }
-        }
+        resync_line_mirror(pane);
 
         // Selection highlight range: the exact selection, normalized so the
         // highlight always matches the copied text cell-for-cell (no easing
@@ -660,100 +416,427 @@ impl GlyphApp {
             }
         }
 
-        // Context menu (only when the app isn't consuming the mouse)
-        if !mouse_reporting {
-            let mut ctx_copy = false;
-            let mut ctx_paste = false;
-            let mut ctx_select_all = false;
-            let mut ctx_clear_selection = false;
-            let mut ctx_clear_terminal = false;
-            pane_resp.context_menu(|ui| {
-                ui.set_min_width(180.0);
-                if multiple_panes && ui.button("Cerrar panel").clicked() {
-                    out.close = true;
-                    ui.close_menu();
+        let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
+        pane_context_menu(&pane_resp, pane, multiple_panes, mouse_reporting, &mut out);
+
+        out
+    }
+}
+
+/// Rueda del ratón sobre un panel: informes de ratón de la app >
+/// alternate scroll > scrollback local.
+#[allow(clippy::too_many_arguments)]
+fn handle_pane_wheel(
+    ui: &egui::Ui,
+    pane: &mut Pane,
+    pane_resp: &egui::Response,
+    ctrl: bool,
+    scroll_delta: f32,
+    origin: egui::Pos2,
+    cell_w: f32,
+    cell_h: f32,
+    cols: usize,
+    rows: usize,
+) {
+    // Wheel: app mouse reporting > alternate scroll > local scrollback
+    if !ctrl && scroll_delta != 0.0 && pane_resp.hovered() {
+        // Turn the smoothed pixel delta into whole lines, keeping the
+        // remainder for the next frame. egui spreads a wheel notch over
+        // many frames; rounding each frame up to a minimum of one line
+        // (and multiplying by 3) made a single notch jump dozens of lines.
+        let lines = scroll_lines(&mut pane.scroll_accum, scroll_delta, cell_h);
+        let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
+        let in_alt = pane.term.alt_screen.is_some();
+        if lines == 0 {
+            // Sub-line movement: just keep accumulating.
+        } else if mouse_reporting {
+            let (mode, enc) = (pane.term.mouse_mode, pane.term.mouse_encoding);
+            let (col, row) = ui
+                .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                .map(|p| {
+                    let c = pos_to_cell(p, origin, cell_w, cell_h, cols, rows);
+                    (c.col, c.row)
+                })
+                .unwrap_or((0, 0));
+            let mods = ui.input(|i| i.modifiers);
+            let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
+            for _ in 0..lines {
+                if let Some(b) =
+                    encode_mouse_event(mode, enc, button, col, row, true, false, mods)
+                {
+                    let _ = pane.pty.write(&b);
                 }
-                if multiple_panes {
-                    ui.separator();
+                if let Some(b) =
+                    encode_mouse_event(mode, enc, button, col, row, false, false, mods)
+                {
+                    let _ = pane.pty.write(&b);
                 }
-                if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
-                    ctx_copy = true;
-                    ui.close_menu();
+            }
+        } else if in_alt {
+            // Alternate scroll: en pantalla alterna la rueda mueve la app
+            let seq: &[u8] = if scroll_delta > 0.0 { b"\x1b[A" } else { b"\x1b[B" };
+            for _ in 0..lines {
+                let _ = pane.pty.write(seq);
+            }
+        } else if scroll_delta > 0.0 {
+            pane.term.scroll_view_up(lines);
+            pane.sel_start = None;
+            pane.sel_end = None;
+        } else {
+            pane.term.scroll_view_down(lines);
+            pane.sel_start = None;
+            pane.sel_end = None;
+        }
+    }
+}
+
+/// Ratón sobre un panel: si la app consume el ratón (TUI) reenvía
+/// pulsaciones y movimiento al PTY; si no, gestiona la selección local
+/// (doble clic palabra, triple clic línea sin prompt, arrastre con
+/// autoscroll) y la copia al seleccionar.
+#[allow(clippy::too_many_arguments)]
+fn handle_pane_mouse(
+    ui: &egui::Ui,
+    pane: &mut Pane,
+    pane_resp: &egui::Response,
+    rect: egui::Rect,
+    origin: egui::Pos2,
+    cell_w: f32,
+    cell_h: f32,
+    cols: usize,
+    rows: usize,
+    copy_on_select: bool,
+    out: &mut PaneOut,
+) {
+    // Mouse reporting: forward clicks/motion to this pane's PTY
+    let mouse_reporting = pane.term.mouse_mode != MouseMode::None;
+    if mouse_reporting {
+        let (pos, mods, pp, pr, sp, sr, mp, mr, pdown) = ui.input(|i| {
+            (
+                i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+                i.modifiers,
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.secondary_pressed(),
+                i.pointer.secondary_released(),
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.button_released(egui::PointerButton::Middle),
+                i.pointer.primary_down(),
+            )
+        });
+        if let Some(pos) = pos {
+            if rect.contains(pos) {
+                let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                let mode = pane.term.mouse_mode;
+                let enc = pane.term.mouse_encoding;
+
+                if pane.last_mouse_cell != Some((cell.col, cell.row)) {
+                    let motion_active = matches!(mode, MouseMode::AnyEvent)
+                        || (matches!(mode, MouseMode::ButtonEvent) && pdown);
+                    if motion_active {
+                        if let Some(b) = encode_mouse_event(
+                            mode, enc, 0, cell.col, cell.row, true, true, mods,
+                        ) {
+                            let _ = pane.pty.write(&b);
+                        }
+                    }
+                    pane.last_mouse_cell = Some((cell.col, cell.row));
                 }
-                if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
-                    ctx_paste = true;
-                    ui.close_menu();
+
+                let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
+                for (button, pressed, released) in buttons {
+                    if pressed {
+                        if let Some(b) = encode_mouse_event(
+                            mode, enc, button, cell.col, cell.row, true, false, mods,
+                        ) {
+                            let _ = pane.pty.write(&b);
+                        }
+                    }
+                    if released {
+                        if let Some(b) = encode_mouse_event(
+                            mode, enc, button, cell.col, cell.row, false, false, mods,
+                        ) {
+                            let _ = pane.pty.write(&b);
+                        }
+                    }
                 }
-                ui.separator();
-                if ui.button("Seleccionar todo").clicked() {
-                    ctx_select_all = true;
-                    ui.close_menu();
+            }
+        }
+    } else {
+        // Local selection (only meaningful when the app isn't eating the mouse)
+        // Double-click selects a word; triple-click selects the whole
+        // line content excluding the prompt (like editors, but the
+        // prompt is not part of the command worth copying).
+        if pane_resp.double_clicked() || pane_resp.triple_clicked() {
+            if let Some(pos) = pane_resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos())) {
+                let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                let lines = pane.term.visible_lines_ref();
+                if let Some((Some(line), _)) = lines.get(cell.row) {
+                    let (start, end) = if pane_resp.triple_clicked() {
+                        line_content_range(line)
+                    } else {
+                        word_range_at(line, cell.col)
+                    };
+                    if start != end || (start < line.len() && line[start].c != ' ') {
+                        pane.sel_start = Some(CellPos { row: cell.row, col: start });
+                        pane.sel_end = Some(CellPos { row: cell.row, col: end });
+                        if copy_on_select {
+                            let text = selected_text(
+                                &pane.term,
+                                CellPos { row: cell.row, col: start },
+                                CellPos { row: cell.row, col: end },
+                            );
+                            if !text.trim().is_empty() {
+                                out.copy_text = Some(text);
+                            }
+                        }
+                    } else {
+                        pane.sel_start = None;
+                        pane.sel_end = None;
+                    }
                 }
-                if ui.button("Limpiar selección").clicked() {
-                    ctx_clear_selection = true;
-                    ui.close_menu();
+            }
+        } else if pane_resp.drag_started() {
+            if let Some(pos) = pane_resp.interact_pointer_pos() {
+                let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                pane.sel_start = Some(cell);
+                pane.sel_end = Some(cell);
+            }
+        }
+        // Extend selection while dragging. Also auto-scroll when the pointer is
+        // held above/below the grid so drag-selection can reach scrollback lines.
+        let selection_drag_active = pane.sel_start.is_some()
+            && ui.input(|i| i.pointer.primary_down())
+            && (pane_resp.dragged() || pane_resp.is_pointer_button_down_on());
+        if selection_drag_active {
+            if let Some(pos) = ui.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .or_else(|| i.pointer.latest_pos())
+                    .or_else(|| i.pointer.hover_pos())
+            }) {
+                let top_edge = origin.y;
+                let bottom_edge = origin.y + rows as f32 * cell_h;
+                let outside_vertically = pos.y < top_edge || pos.y > bottom_edge;
+                let moved = pane_resp.dragged() || outside_vertically
+                    || pane.sel_start != pane.sel_end;
+                if moved {
+                    let mut scroll_delta_rows: isize = 0;
+                    let can_scroll = pane.term.alt_screen.is_none();
+                    if can_scroll && pos.y < top_edge && pane.term.scroll_offset < pane.term.scrollback.len() {
+                        let dist = (top_edge - pos.y).max(0.0);
+                        let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
+                        let before = pane.term.scroll_offset;
+                        pane.term.scroll_view_up(lines);
+                        scroll_delta_rows = (pane.term.scroll_offset - before) as isize;
+                    } else if can_scroll && pos.y > bottom_edge && pane.term.scroll_offset > 0 {
+                        let dist = (pos.y - bottom_edge).max(0.0);
+                        let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
+                        let before = pane.term.scroll_offset;
+                        pane.term.scroll_view_down(lines);
+                        scroll_delta_rows = pane.term.scroll_offset as isize - before as isize;
+                    }
+
+                    // Selection coordinates are in visible-grid rows. When the view
+                    // scrolls, anchor the start to the same content by shifting it too.
+                    if scroll_delta_rows != 0 {
+                        if let Some(start) = pane.sel_start {
+                            let r = start.row as isize + scroll_delta_rows;
+                            let r = r.clamp(0, rows.saturating_sub(1) as isize) as usize;
+                            pane.sel_start = Some(CellPos { row: r, col: start.col });
+                        }
+                    }
+
+                    let clamped_y = pos.y.clamp(origin.y, bottom_edge - 0.001);
+                    let clamped_pos = egui::pos2(pos.x, clamped_y);
+                    let cell = pos_to_cell(clamped_pos, origin, cell_w, cell_h, cols, rows);
+                    pane.sel_end = Some(cell);
+
+                    if outside_vertically {
+                        // Keep repainting while the pointer is held outside the grid
+                        // so scrolling continues even without pointer movement.
+                        ui.ctx().request_repaint();
+                    }
                 }
-                if ui.button("Limpiar").clicked() {
-                    ctx_clear_terminal = true;
-                    ui.close_menu();
+            }
+        }
+        if pane_resp.drag_stopped() {
+            let has_sel = match (pane.sel_start, pane.sel_end) {
+                (Some(s), Some(e)) if s != e => {
+                    !selected_text(&pane.term, s, e).trim().is_empty()
                 }
-            });
-            if ctx_copy {
+                _ => false,
+            };
+            if !has_sel {
+                pane.sel_start = None;
+                pane.sel_end = None;
+            } else if copy_on_select {
                 let text = match (pane.sel_start, pane.sel_end) {
                     (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
                     _ => String::new(),
                 };
-                if text.trim().is_empty() {
-                    out.status = Some("Nada seleccionado para copiar".to_string());
-                } else {
-                    out.copy_text = Some(text);
-                }
-            }
-            if ctx_paste {
-                if let Some(text) = read_clipboard_text() {
-                    pane.sel_start = None;
-                    pane.sel_end = None;
-                    let ok = pane.write_input(&text).is_ok();
-                    out.status = Some(if ok {
-                        "Texto pegado".to_string()
-                    } else {
-                        "No se pudo pegar".to_string()
-                    });
-                } else {
-                    out.status =
-                        Some("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
-                }
-            }
-            if ctx_select_all {
-                let last_row = pane.term.rows.saturating_sub(1);
-                let last_col = pane.term.cols.saturating_sub(1);
-                pane.sel_start = Some(CellPos { row: 0, col: 0 });
-                pane.sel_end = Some(CellPos {
-                    row: last_row,
-                    col: last_col,
-                });
-            }
-            if ctx_clear_selection {
-                pane.sel_start = None;
-                pane.sel_end = None;
-            }
-            if ctx_clear_terminal {
-                pane.sel_start = None;
-                pane.sel_end = None;
-                if pane.term.alt_screen.is_none() {
-                    if pane.line.trim().is_empty() {
-                        let _ = pane.pty.write(b"clear\r");
-                    } else {
-                        let _ = pane.pty.write(b"\x15clear\r");
-                        pane.line.clear();
-                        pane.suggestion = None;
-                    }
-                } else {
-                    let _ = pane.pty.write(b"\x0c");
-                }
+                out.copy_text = Some(text);
             }
         }
+        if pane_resp.clicked()
+            && !pane_resp.double_clicked()
+            && !pane_resp.triple_clicked()
+        {
+            pane.sel_start = None;
+            pane.sel_end = None;
+        }
+    }
+}
 
-        out
+/// Resincroniza el espejo local de la línea de entrada desde la pantalla:
+/// tras ↑/↓ el shell redibujó la línea recordada, y las ediciones que el
+/// espejo no ve (Ctrl-W/U/K, Tab del shell, ediciones a mitad de línea) lo
+/// desalineaban. Solo con prompt detectado (o línea en blanco) para no
+/// confundir salida de programas con entrada.
+fn resync_line_mirror(pane: &mut Pane) {
+    // After ↑/↓ history navigation, the shell has redrawn the
+    // recalled line: resync the local mirror from the screen (and
+    // refresh the ghost suggestion from the synced text).
+    if pane.sync_line_from_screen && pane.term.alt_screen.is_none() {
+        pane.sync_line_from_screen = false;
+        let cursor_row = pane.term.cursor.row;
+        pane.line = input_line_text(&pane.term, cursor_row);
+        pane.update_suggestion();
+    }
+
+    // Resync the line mirror from the screen so the ghost suggestion
+    // stays precise: shell-side edits the mirror never sees
+    // (Ctrl-W/U/K, shell Tab completion, mid-line edits) otherwise
+    // make it stale or misaligned. Gated on a detected prompt (or a
+    // blank line) so output lines from running programs are not
+    // mistaken for input. Done before the row loop borrows the
+    // terminal for painting.
+    if !pane.sensitive_input && pane.term.alt_screen.is_none() {
+        let term_row = pane.term.cursor.row.min(pane.term.rows.saturating_sub(1));
+        let prompt_detected = {
+            let row_line = &pane.term.screen[term_row];
+            match row_line.iter().rposition(|c| c.c != ' ') {
+                Some(end) => {
+                    prompt_content_start(row_line, end).is_some()
+                }
+                None => true,
+            }
+        };
+        if prompt_detected {
+            pane.line = input_line_text(&pane.term, term_row);
+            let cursor_at_end = {
+                let row_line = &pane.term.screen[term_row];
+                let after = pane.term.cursor.col.min(row_line.len());
+                !row_line[after..].iter().any(|c| c.c != ' ')
+            };
+            if cursor_at_end {
+                pane.update_suggestion();
+            } else {
+                pane.suggestion = None;
+            }
+        }
+    }
+}
+
+/// Menú contextual del panel (solo cuando la app no consume el ratón).
+fn pane_context_menu(
+    pane_resp: &egui::Response,
+    pane: &mut Pane,
+    multiple_panes: bool,
+    mouse_reporting: bool,
+    out: &mut PaneOut,
+) {
+    // Context menu (only when the app isn't consuming the mouse)
+    if !mouse_reporting {
+        let mut ctx_copy = false;
+        let mut ctx_paste = false;
+        let mut ctx_select_all = false;
+        let mut ctx_clear_selection = false;
+        let mut ctx_clear_terminal = false;
+        pane_resp.context_menu(|ui| {
+            ui.set_min_width(180.0);
+            if multiple_panes && ui.button("Cerrar panel").clicked() {
+                out.close = true;
+                ui.close_menu();
+            }
+            if multiple_panes {
+                ui.separator();
+            }
+            if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
+                ctx_copy = true;
+                ui.close_menu();
+            }
+            if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
+                ctx_paste = true;
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Seleccionar todo").clicked() {
+                ctx_select_all = true;
+                ui.close_menu();
+            }
+            if ui.button("Limpiar selección").clicked() {
+                ctx_clear_selection = true;
+                ui.close_menu();
+            }
+            if ui.button("Limpiar").clicked() {
+                ctx_clear_terminal = true;
+                ui.close_menu();
+            }
+        });
+        if ctx_copy {
+            let text = match (pane.sel_start, pane.sel_end) {
+                (Some(s), Some(e)) if s != e => selected_text(&pane.term, s, e),
+                _ => String::new(),
+            };
+            if text.trim().is_empty() {
+                out.status = Some("Nada seleccionado para copiar".to_string());
+            } else {
+                out.copy_text = Some(text);
+            }
+        }
+        if ctx_paste {
+            if let Some(text) = read_clipboard_text() {
+                pane.sel_start = None;
+                pane.sel_end = None;
+                let ok = pane.write_input(&text).is_ok();
+                out.status = Some(if ok {
+                    "Texto pegado".to_string()
+                } else {
+                    "No se pudo pegar".to_string()
+                });
+            } else {
+                out.status =
+                    Some("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
+            }
+        }
+        if ctx_select_all {
+            let last_row = pane.term.rows.saturating_sub(1);
+            let last_col = pane.term.cols.saturating_sub(1);
+            pane.sel_start = Some(CellPos { row: 0, col: 0 });
+            pane.sel_end = Some(CellPos {
+                row: last_row,
+                col: last_col,
+            });
+        }
+        if ctx_clear_selection {
+            pane.sel_start = None;
+            pane.sel_end = None;
+        }
+        if ctx_clear_terminal {
+            pane.sel_start = None;
+            pane.sel_end = None;
+            if pane.term.alt_screen.is_none() {
+                if pane.line.trim().is_empty() {
+                    let _ = pane.pty.write(b"clear\r");
+                } else {
+                    let _ = pane.pty.write(b"\x15clear\r");
+                    pane.line.clear();
+                    pane.suggestion = None;
+                }
+            } else {
+                let _ = pane.pty.write(b"\x0c");
+            }
+        }
     }
 }
