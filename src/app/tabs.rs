@@ -1,7 +1,7 @@
 //! Tab and pane lifecycle on `GlyphApp`: create, close, split, focus,
 //! resize, reorder and theme application.
 
-use super::config::ensure_shell_integration;
+use super::shell_integration::ensure_shell_integration;
 use super::panes::{moved_active_index, Pane, PaneNode, Tab};
 use super::style::setup_style;
 use super::titles::resolve_tab_title;

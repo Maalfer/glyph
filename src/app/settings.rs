@@ -1,7 +1,18 @@
 //! Settings dialog building blocks: layout constants, palette, sidebar and
 //! section widgets.
 
-use super::config::{PromptColors, SettingsTab};
+/// Categories of the settings dialog (sidebar order = display order).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    Temas,
+    Apariencia,
+    Configuracion,
+    Atajos,
+    Ayuda,
+}
+
+
+use super::shell_integration::PromptColors;
 use super::style::{blend_color, to_color32};
 use crate::icons::{self, Icon};
 use crate::terminal::Theme;

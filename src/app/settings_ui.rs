@@ -1,9 +1,10 @@
 //! The settings dialog and its five pages: themes, appearance, behavior,
 //! shortcuts and help.
 
-use super::config::{
-    cursor_style_label, ensure_shell_integration, prompt_colors, prompt_style_label, SettingsTab,
-    CURSOR_STYLES, PROMPT_STYLES,
+use super::config::{cursor_style_label, CURSOR_STYLES};
+use super::settings::SettingsTab;
+use super::shell_integration::{
+    ensure_shell_integration, prompt_colors, prompt_style_label, PROMPT_STYLES,
 };
 use super::settings::{
     render_prompt_preview, settings_nav_item, settings_section, styled_text_edit, SettingsColors,

@@ -16,6 +16,7 @@ mod modals;
 mod panes;
 mod selection;
 mod settings;
+mod shell_integration;
 mod settings_ui;
 mod style;
 mod tabbar;
@@ -24,14 +25,15 @@ mod titles;
 mod ui;
 
 pub use config::initial_spawn_params;
-pub(crate) use config::shell_integration;
+pub(crate) use shell_integration::shell_integration;
 #[cfg(windows)]
-pub(crate) use config::ensure_powershell_cwd_integration;
+pub(crate) use shell_integration::ensure_powershell_cwd_integration;
 
 use crate::pty::PtyHandle;
 use crate::shortcuts::{Action, Shortcuts};
 use crate::terminal::Theme;
-use config::{load_config, save_config, AppConfig, SettingsTab};
+use config::{load_config, save_config, AppConfig};
+use settings::SettingsTab;
 use eframe::egui::{self, Color32, RichText};
 use fonts::setup_fonts;
 use history::looks_like_password_prompt;
