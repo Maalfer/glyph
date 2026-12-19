@@ -608,16 +608,21 @@ impl GlyphApp {
             {
                 self.dragging_window = false;
                 self.drag_press_pos = None;
-                // macOS convention: double-clicking the title bar fills the
-                // screen; other platforms zoom the window.
-                #[cfg(target_os = "macos")]
-                {
-                    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                // Double-clicking the bar zooms the window on every platform:
+                // it fills the work area without entering fullscreen. winit
+                // maps Maximized to the native NSWindow zoom on macOS, which
+                // is the classic title-bar double-click behavior; toggling
+                // fullscreen here broke the expected maximize/restore cycle.
+                // While already in fullscreen, double-click leaves it.
+                let (fullscreen, maximized) = ctx.input(|i| {
+                    (
+                        i.viewport().fullscreen.unwrap_or(false),
+                        i.viewport().maximized.unwrap_or(false),
+                    )
+                });
+                if fullscreen {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
             } else if !wants_pointer {
