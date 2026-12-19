@@ -1256,16 +1256,21 @@ impl GlyphApp {
             }
 
             // cursor + suggestion ghost (active pane only)
+            let display = pane.term.display_cursor();
             if *is_cursor_line
                 && is_active
-                && pane.term.cursor.visible
+                && display.visible
                 && pane.term.scroll_offset == 0
                 && !overlays_open
             {
+                // Paint the cursor that matches the displayed cells (the
+                // snapshot cursor while a ?2026 snapshot is on screen).
+                // Using the live parser cursor here put the bar mid-text
+                // while TUIs over SSH redrew their screen.
                 let cursor_col =
-                    pane.term.cursor.col.min(cols.saturating_sub(1));
+                    display.col.min(cols.saturating_sub(1));
                 let target_col = cursor_col as f32;
-                let target_row = pane.term.cursor.row as f32;
+                let target_row = display.row as f32;
                 if !pane.cursor_anim_initialized {
                     pane.cursor_anim_col = target_col;
                     pane.cursor_anim_row = target_row;
@@ -1286,35 +1291,47 @@ impl GlyphApp {
                     // actual move has happened and settled.
                     let was_off_target = pane.cursor_anim_col != target_col
                         || pane.cursor_anim_row != target_row;
-                    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
-                    // Exponential smoothing for larger jumps (click to
-                    // position, programmatic cursor moves).
-                    let speed = 34.0_f32;
-                    let t = 1.0 - (-speed * dt).exp();
-                    pane.cursor_anim_col += (target_col - pane.cursor_anim_col) * t;
-                    pane.cursor_anim_row += (target_row - pane.cursor_anim_row) * t;
-
-                    // Snap when very close to avoid endless tiny repaints.
-                    if (target_col - pane.cursor_anim_col).abs() < 0.02 {
+                    // Long jumps (SSH echo bursts, TUI redraws that
+                    // reposition the cursor across the screen) must not
+                    // sweep the bar across the text: large moves snap, only
+                    // the short single-cell steps of normal typing glide.
+                    let jump_cells = (target_col - pane.cursor_anim_col).abs()
+                        + (target_row - pane.cursor_anim_row).abs() * 2.0;
+                    if jump_cells > 4.0 {
                         pane.cursor_anim_col = target_col;
-                    }
-                    if (target_row - pane.cursor_anim_row).abs() < 0.02 {
                         pane.cursor_anim_row = target_row;
-                    }
-                    let animating = (target_col - pane.cursor_anim_col).abs() >= 0.02
-                        || (target_row - pane.cursor_anim_row).abs() >= 0.02;
-                    if !animating && was_off_target {
-                        // Settled after a real move: the next single-step
-                        // move snaps again unless it comes from typing.
                         pane.cursor_smooth_next = false;
-                    }
-                    if animating {
-                        // Time-based wake-ups (like the PTY path below)
-                        // instead of immediate repaints, so the glide
-                        // always runs to completion at ~60 FPS even
-                        // while the terminal is otherwise idle.
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(16));
+                    } else {
+                        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+                        // Exponential smoothing for larger jumps (click to
+                        // position, programmatic cursor moves).
+                        let speed = 34.0_f32;
+                        let t = 1.0 - (-speed * dt).exp();
+                        pane.cursor_anim_col += (target_col - pane.cursor_anim_col) * t;
+                        pane.cursor_anim_row += (target_row - pane.cursor_anim_row) * t;
+
+                        // Snap when very close to avoid endless tiny repaints.
+                        if (target_col - pane.cursor_anim_col).abs() < 0.02 {
+                            pane.cursor_anim_col = target_col;
+                        }
+                        if (target_row - pane.cursor_anim_row).abs() < 0.02 {
+                            pane.cursor_anim_row = target_row;
+                        }
+                        let animating = (target_col - pane.cursor_anim_col).abs() >= 0.02
+                            || (target_row - pane.cursor_anim_row).abs() >= 0.02;
+                        if !animating && was_off_target {
+                            // Settled after a real move: the next single-step
+                            // move snaps again unless it comes from typing.
+                            pane.cursor_smooth_next = false;
+                        }
+                        if animating {
+                            // Time-based wake-ups (like the PTY path below)
+                            // instead of immediate repaints, so the glide
+                            // always runs to completion at ~60 FPS even
+                            // while the terminal is otherwise idle.
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(16));
+                        }
                     }
                 }
 
