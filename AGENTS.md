@@ -74,6 +74,16 @@ embed) — pre-existing, CI covers Windows natively. Ignore it.
 - **Languages**: UI strings Spanish, code comments English (explain *why*),
   docs for humans Spanish, this file and commit messages English.
 - **Formatting**: no rustfmt config; match the surrounding style manually.
+- **Dependencies — avoid third-party crates whenever feasible**: prefer
+  hand-rolling small, focused code over pulling a crate. Litmus test: *"can
+  this be done in under ~300 lines with zero supply-chain and compile-time
+  cost?"* If yes, write it ourselves (canonical example: `src/i18n.rs`, a
+  self-made translation table that replaces an i18n framework). The existing
+  dependencies are justified because they would be unreasonable to
+  reimplement: egui/eframe (UI), portable-pty (PTY), vte (VT parser),
+  image/png (icon), flate2 (bundled fonts), unicode-width (grid math),
+  anyhow/log (ergonomics). New dependencies need justification in the commit
+  message.
 - When moving code by line ranges, attributes (`#[test]`, `#[derive]`,
   `#[allow]`) and doc comments sit *above* the item — include them, and
   verify boundaries with `cargo check` after every extraction (an off-by-one
