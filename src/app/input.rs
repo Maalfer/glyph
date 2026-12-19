@@ -13,7 +13,6 @@ use crate::shortcuts::{Action, Binding};
 use crate::terminal::MouseMode;
 use eframe::egui::{self, Key};
 
-
 impl GlyphApp {
     /// Record the next key combination pressed while the settings UI is
     /// waiting for one. Escape cancels recording.
@@ -498,8 +497,8 @@ impl GlyphApp {
                     // mutated the local mirror, never the PTY).
                     if !in_alt_screen && !modifiers.alt && !modifiers.command {
                         let word_accept = key == Key::ArrowRight && modifiers.ctrl;
-                        let full_accept = (key == Key::Tab && !modifiers.ctrl)
-                            || (key == Key::ArrowRight && !modifiers.ctrl);
+                        let full_accept =
+                            !modifiers.ctrl && (key == Key::Tab || key == Key::ArrowRight);
                         if full_accept || word_accept {
                             if let Some(accepted) =
                                 self.active_pane().accepted_suggestion(word_accept)

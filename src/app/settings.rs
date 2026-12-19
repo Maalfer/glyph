@@ -182,7 +182,7 @@ pub(super) fn settings_nav_item(
         egui::vec2(14.0, 14.0),
     );
     icons::paint(
-        &ui.painter(),
+        ui.painter(),
         icon,
         icon_rect,
         if selected { c.accent } else { c.muted },

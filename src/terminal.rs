@@ -634,13 +634,13 @@ impl Terminal {
         }
         let blank = self.blank_cell();
         let mut new_screen = vec![vec![blank; cols]; rows];
-        for r in 0..rows.min(self.rows) {
-            for c in 0..cols.min(self.cols) {
-                new_screen[r][c] = self.screen[r][c];
+        for (r, new_row) in new_screen.iter_mut().enumerate().take(rows.min(self.rows)) {
+            for (c, cell) in new_row.iter_mut().enumerate().take(cols.min(self.cols)) {
+                *cell = self.screen[r][c];
             }
             // Fix wide character cut in half at right edge
-            if cols > 0 && new_screen[r][cols - 1].width == 2 {
-                new_screen[r][cols - 1] = blank;
+            if cols > 0 && new_row[cols - 1].width == 2 {
+                new_row[cols - 1] = blank;
             }
         }
         self.screen = new_screen;
@@ -867,9 +867,7 @@ impl Terminal {
                     let row = self.cursor.row.min(self.rows - 1);
                     let col = self.cursor.col.min(self.cols - 1);
                     self.clear_wide_overlap(row, col);
-                    let mut sp = self.current_cell(' ', 1);
-                    sp.c = ' ';
-                    sp.width = 1;
+                    let sp = self.current_cell(' ', 1);
                     self.screen[row][col] = sp;
                     self.cursor.col = col;
                     return;
@@ -880,9 +878,7 @@ impl Terminal {
             self.clear_wide_overlap(row, col);
             self.clear_wide_overlap(row, col + 1);
             self.screen[row][col] = self.current_cell(c, 2);
-            let mut spacer = self.current_cell(' ', 0);
-            spacer.c = ' ';
-            spacer.width = 0;
+            let spacer = self.current_cell(' ', 0);
             self.screen[row][col + 1] = spacer;
             if col + 2 >= self.cols {
                 self.cursor.col = self.cols - 1;
@@ -1821,8 +1817,8 @@ impl<'a> Perform for Performer<'a> {
                     self.t.responses.push(b"\x1b[>0;10;1c".to_vec());
                 }
             }
-            't' => {
-                if intermediates.is_empty() {
+            't'
+                if intermediates.is_empty() => {
                     match p0(0, 0) {
                         14 => {
                             let w = self.t.cols as u32 * self.t.cell_pixel_w as u32;
@@ -1848,7 +1844,6 @@ impl<'a> Perform for Performer<'a> {
                         _ => {}
                     }
                 }
-            }
             _ => {}
         }
     }
@@ -2088,11 +2083,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Some(b) = u8::from_str_radix(
+            if let Ok(b) = u8::from_str_radix(
                 std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
                 16,
             )
-            .ok()
             {
                 out.push(b);
                 i += 3;

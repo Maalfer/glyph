@@ -38,9 +38,9 @@ fn is_executable(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        return std::fs::metadata(path)
+        std::fs::metadata(path)
             .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
     #[cfg(not(unix))]
     {
@@ -171,7 +171,7 @@ fn main() -> Result<()> {
                 cwd = Some(path_string(&path));
             }
         } else {
-            let parent = path.parent().map(|parent| path_string(parent));
+            let parent = path.parent().map(path_string);
             if !has_cli_cwd {
                 cwd = parent.or(cwd);
             }

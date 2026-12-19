@@ -40,13 +40,16 @@ fn find_in_path(exe: &str) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Callback used to wake the UI thread when the PTY produces output.
+type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub struct PtyHandle {
     pub rx: Receiver<Vec<u8>>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn portable_pty::Child + Send>,
     child_pid: Option<u32>,
-    wake: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    wake: Arc<Mutex<Option<WakeCallback>>>,
 }
 
 impl PtyHandle {
@@ -232,7 +235,7 @@ impl PtyHandle {
             .take_writer()
             .context("failed to take PTY writer")?;
 
-        let wake: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        let wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
         let wake_reader = Arc::clone(&wake);
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
         thread::spawn(move || {
@@ -337,7 +340,7 @@ impl PtyHandle {
                     }
                 }
             }
-            return None;
+            None
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]

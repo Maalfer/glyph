@@ -334,16 +334,13 @@ impl GlyphApp {
                                     // editor — too sensitive. A lone click
                                     // just activates/focuses the tab.
                                     let click_pos = tab_resp.interact_pointer_pos();
-                                    let is_double = match (self.last_tab_click, click_pos) {
+                                    let is_double = matches!(
+                                        (self.last_tab_click, click_pos),
                                         (Some((last_id, last_time, last_pos)), Some(pos))
                                             if last_id == tab.id
                                                 && tab_click_now - last_time <= 0.5
-                                                && pos.distance(last_pos) <= 24.0 =>
-                                        {
-                                            true
-                                        }
-                                        _ => false,
-                                    };
+                                                && pos.distance(last_pos) <= 24.0
+                                    );
                                     if is_double {
                                         rename_idx = Some(i);
                                         tab_double_clicked = true;
@@ -378,7 +375,7 @@ impl GlyphApp {
                                 egui::vec2(16.0, 16.0),
                             );
                             icons::paint(
-                                &ui.painter(),
+                                ui.painter(),
                                 Icon::Plus,
                                 plus_icon_rect,
                                 if plus_hover { accent } else { text },
@@ -566,7 +563,6 @@ impl GlyphApp {
                         // event (idle windows intentionally schedule no frames).
                         ctx.request_repaint();
                     }
-                    let _ = rename_idx;
                 });
             })
             .response;
@@ -776,9 +772,6 @@ impl GlyphApp {
                         // this click is applied; repaint once to switch it.
                         ctx.request_repaint();
                     }
-                }
-                if let (Some(id), true) = (close_pane, !statuses.is_empty() || close_pane.is_some()) {
-                    let _ = id;
                 }
                 if let Some(id) = close_pane {
                     if self.tabs[self.active].panes.len() > 1 {
@@ -1158,7 +1151,7 @@ impl GlyphApp {
         let lines = pane.term.visible_lines_ref();
         for (row_idx, (line_opt, is_cursor_line)) in lines.iter().enumerate() {
             let empty_row: Vec<Cell> = Vec::new();
-            let line: &[Cell] = line_opt.map(|l| &l[..]).unwrap_or(&empty_row);
+            let line: &[Cell] = line_opt.map(|l| l).unwrap_or(&empty_row);
             let y = origin.y + row_idx as f32 * cell_h;
 
             // background runs
@@ -1227,14 +1220,16 @@ impl GlyphApp {
                     continue;
                 }
                 let color = to_color32(cell.effective_fg());
-                let mut fmt = egui::TextFormat::default();
-                fmt.font_id = font_id.clone();
-                fmt.color = color;
-                fmt.italics = cell.italic;
-                fmt.underline = if cell.underline {
-                    Stroke::new(1.0_f32, color)
-                } else {
-                    Stroke::NONE
+                let fmt = egui::TextFormat {
+                    font_id: font_id.clone(),
+                    color,
+                    italics: cell.italic,
+                    underline: if cell.underline {
+                        Stroke::new(1.0_f32, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    ..Default::default()
                 };
                 let fg = cell.effective_fg();
                 let (ital, und) = (cell.italic, cell.underline);
