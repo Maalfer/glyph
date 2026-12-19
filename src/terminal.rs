@@ -957,6 +957,21 @@ impl Terminal {
         }
     }
 
+    /// Cursor position matching what `visible_lines_ref`/`visible_lines`
+    /// currently display. While a synchronized-output (?2026) snapshot is
+    /// on screen the snapshot's cursor is the on-screen truth: the live
+    /// parser cursor is mid-redraw somewhere else entirely (a TUI over SSH
+    /// repaints on every keystroke), and painting it put the bar in the
+    /// middle of text being rewritten.
+    pub fn display_cursor(&self) -> Cursor {
+        if self.sync_active() {
+            if let Some((_, cur, _, _)) = &self.sync_snapshot {
+                return cur.clone();
+            }
+        }
+        self.cursor.clone()
+    }
+
     /// Working directory last reported by the shell via OSC 7 / OSC 9;9
     /// (the mechanism Windows PowerShell hooks use through ConPTY).
     pub fn cwd(&self) -> Option<String> {
@@ -2369,6 +2384,38 @@ mod tests {
         t.advance_bytes(b"\x1b[?2026l");
         let after: String = t.visible_lines()[0].0.iter().map(|c| c.c).collect();
         assert!(after.starts_with("second"));
+    }
+
+    // While a ?2026 snapshot is displayed, the painted cursor must come from
+    // the snapshot: a TUI over SSH keeps repositioning the live parser cursor
+    // across the screen mid-redraw, and painting it put the bar in the middle
+    // of the text being rewritten.
+    #[test]
+    fn display_cursor_follows_sync_snapshot_then_live() {
+        let mut t = Terminal::new(20, 4);
+        t.advance_bytes(b"first");
+        let live = (t.cursor.row, t.cursor.col);
+        assert_eq!(live, (0, 5));
+
+        // Sync starts and the app repositions the parser cursor elsewhere
+        // (a TUI redrawing its screen): the displayed cursor must stay put.
+        t.advance_bytes(b"\x1b[?2026h\x1b[3;5HXX");
+        let d = t.display_cursor();
+        assert_eq!((d.row, d.col), (0, 5));
+        // The visible lines still show the snapshot; the cursor row reported
+        // through visible_lines_ref must match it too.
+        assert_eq!(
+            t.visible_lines_ref()
+                .iter()
+                .position(|(_, is_cursor)| *is_cursor),
+            Some(0)
+        );
+
+        // Sync ends: the live cursor is the truth again — 0-based row 2,
+        // col 6 (cursor parked after "XX" written at 1-based row 3, col 5).
+        t.advance_bytes(b"\x1b[?2026l");
+        let d = t.display_cursor();
+        assert_eq!((d.row, d.col), (2, 6));
     }
 
     #[test]
