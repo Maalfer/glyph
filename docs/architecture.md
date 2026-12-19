@@ -43,14 +43,14 @@ src/
 ├── terminal/            Emulación VT (no depende de la UI)
 │   ├── mod.rs           Terminal: pantalla, scrollback, pantalla alterna,
 │   │                    sincronización de salida (?2026), cursor y vistas
+│   ├── screen.rs        Motor de mutación: put_char (anchos dobles, marcas
+│   │                    de ancho cero), scroll, resize, pantallas altas
 │   ├── parser.rs        Performer (impl vte::Perform): CSI/OSC/ESC, SGR,
 │   │                    modos DEC, consultas (DA/DECRQM/DSR), kitty keyboard
 │   ├── theme.rs         Color, DEFAULT_FG/BG, 15 temas, paleta de 256 colores
 │   ├── cell.rs          Cell (glifo + estilos + flags), Cursor, SavedCursor
-│   └── encodings.rs     URIs file:// (OSC 7), percent-decode, base64 (OSC 52)
-├── session.rs           Puente terminal↔app: encoding de eventos de ratón,
-│                        rangos de palabra/línea (OSC 133 + heurísticas),
-│                        detección y apertura de URLs
+│   ├── encodings.rs     URIs file:// (OSC 7), percent-decode, base64 (OSC 52)
+│   └── tests.rs         Tests de comportamiento (bytes → rejilla)
 ├── shortcuts.rs         Atajos configurables: Action, Binding, Shortcuts
 ├── icons.rs             Iconos vectoriales pintados con egui
 ├── macos_window.rs      Integración nativa macOS: icono del Dock, menú
@@ -83,8 +83,13 @@ src/
     │                    hook PowerShell (OSC 7 / OSC 9;9), estilos de prompt
     ├── keys.rs          Codificación tecla+modificadores → bytes de terminal,
     │                    scroll_lines (acumulador de trackpad), atajo numérico
-    ├── selection.rs     Selección: normalizar, extraer texto, keystrokes de
-    │                    borrado, lectura del portapapeles por SO
+    ├── mouse.rs         Encoding de eventos de ratón → bytes del protocolo
+    │                    de ratón del terminal (SGR, URxvt, X10…)
+    ├── selection.rs     Selección: rangos de palabra/línea (OSC 133 +
+    │                    heurísticas de prompt), normalizar, extraer texto,
+    │                    keystrokes de borrado, espejo de la línea de
+    │                    entrada, lectura del portapapeles por SO
+    ├── urls.rs          Detección de URLs en la rejilla y apertura segura
     ├── history.rs       Historial del shell (zsh/bash/fish) para el ghost,
     │                    detección de comandos sensibles y prompts de password
     ├── titles.rs        Títulos de pestaña (cwd → nombre corto), migración
@@ -113,8 +118,10 @@ src/
   scroll (DECSTBM), pantallas principal/alterna, hipervínculos (OSC 8) y
   sincronización de salida (?2026: mientras dura, `visible_lines*` sirve el
   *snapshot*, no el estado en vivo).
-- `parser.rs` implementa `vte::Perform` y traduce secuencias a mutaciones del
-  modelo. Las respuestas se acumulan en `Terminal::responses`.
+- `screen.rs` concentra las mutaciones de pantalla (impresión, borrado,
+  scroll, resize, alt screen) y `parser.rs` implementa `vte::Perform`
+  traduciendo secuencias a esas mutaciones. Las respuestas se acumulan en
+  `Terminal::responses`.
 - **Importante**: para pintar el cursor usa `Terminal::display_cursor()` (el
   cursor del snapshot durante ?2026), nunca `term.cursor` directamente — el
   cursor en vivo está a mitad de un redibujo del TUI.
