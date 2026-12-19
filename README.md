@@ -100,6 +100,10 @@ cargo build --release
 
 El binario resultante estará en `target/release/`.
 
+¿Quieres contribuir? Consulta [docs/architecture.md](docs/architecture.md):
+estructura de módulos, flujo de datos y recetas para añadir ajustes, atajos,
+temas o secuencias VT.
+
 ## Atajos
 
 Los atajos se pueden reconfigurar desde **Ajustes → Atajos** (haz clic en una combinación y pulsa la nueva).
