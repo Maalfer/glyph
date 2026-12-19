@@ -154,6 +154,15 @@ src/
 
 ## Convenciones
 
+- **Cero dependencias siempre que sea posible**: antes de añadir un crate se
+  prefiere implementarlo a mano si cabe en pocas líneas (ejemplo canónico:
+  `src/i18n.rs`, una tabla de traducciones propia que sustituye a un
+  framework de i18n). Las dependencias existentes cubren problemas que sería
+  irrazonable reimplementar (UI, PTY, parser VT, fuentes empotradas…).
+- **Modular minimalista**: un módulo = una responsabilidad, objetivo < ~800
+  líneas; al crecer, se extrae en dos fases (mover verbatim → ajustar
+  visibilidad) verificando con `cargo check`/`cargo test` entre fases.
+
 - **Visibilidad**: dentro de `app/`, los tipos y funciones compartidos entre
   submódulos son `pub(super)`; los métodos de `ui/*` (módulos anidados) que
   llama `app::mod` son `pub(in crate::app)`. Los campos privados son visibles
