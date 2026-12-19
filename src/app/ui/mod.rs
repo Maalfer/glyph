@@ -6,6 +6,7 @@ mod pane;
 mod tab_bar;
 
 use crate::app::panes::layout_interact;
+use crate::i18n::{tr, tr_with, Msg};
 use crate::app::style::{blend_color, to_color32};
 use crate::app::GlyphApp;
 use eframe::egui::{self, Color32, FontId, Stroke};
@@ -121,9 +122,9 @@ impl GlyphApp {
                         egui::StrokeKind::Inside,
                     );
                     let hint = if count > 1 {
-                        format!("Suelta para insertar {count} rutas")
+                        tr_with(Msg::DropHintPlural, &[&count.to_string()])
                     } else {
-                        "Suelta para insertar la ruta".to_string()
+                        tr(Msg::DropHintOne).to_string()
                     };
                     painter.text(
                         area.center(),
@@ -146,12 +147,12 @@ impl GlyphApp {
                 if let Some(id) = close_pane {
                     if self.tabs[self.active].panes.len() > 1 {
                         self.tabs[self.active].remove_pane(id);
-                        self.set_status("Panel cerrado".to_string());
+                        self.set_status(tr(Msg::PaneClosed).to_string());
                     }
                 }
                 if let Some(text) = copy_text {
                     ctx.copy_text(text);
-                    statuses.push("Contenido copiado".to_string());
+                    statuses.push(tr(Msg::Copied).to_string());
                 }
                 for st in statuses {
                     self.set_status(st);

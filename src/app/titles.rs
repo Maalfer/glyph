@@ -1,5 +1,7 @@
 //! Tab title resolution and theme descriptions.
 
+use crate::i18n::{tr, tr_with, Msg};
+
 /// Compute the visible title for a tab that is not manually renamed.
 ///
 /// A freshly created tab keeps a temporary "Nueva Pestaña - <dir>" label. As
@@ -39,7 +41,7 @@ pub(super) fn resolve_tab_title(
         }
     }
     if *new_tab_title_pending {
-        format!("Nueva Pestaña - {default_name}")
+        tr_with(Msg::NewTabTitle, &[&default_name])
     } else {
         default_name
     }
@@ -68,24 +70,24 @@ pub(super) fn short_cwd_name(path: &str) -> String {
 }
 
 pub(super) fn theme_description(name: &str) -> &'static str {
-    match name {
-        "Oscuro" => "Oscuro moderno y limpio",
-        "Tokyo Night" => "Azul noche inspirado en Tokio",
-        "Catppuccin Mocha" => "Suave, pastel y cómodo",
-        "Dracula" => "El clásico púrpura vibrante",
-        "Gruvbox Dark" => "Retro cálido de contraste medio",
-        "One Dark" => "El gris azulado de Atom",
-        "Rosé Pine" => "Elegante, apagado y rosado",
-        "Everforest" => "Verde bosque relajante",
-        "Kanagawa" => "Tinta japonesa azul y crema",
-        "Nord" => "Azules fríos del norte",
-        "Monokai" => "Contraste cálido clásico",
-        "Cyberpunk" => "Neón rosa y verde sobre negro",
-        "Solarized Dark" => "Paleta Solarized para sesiones largas",
-        "Claro" => "Tema claro para entornos iluminados",
-        "Solarized Light" => "Solarized en versión clara",
-        _ => "Tema personalizado",
-    }
+    tr(match name {
+        "Oscuro" => Msg::ThemeDescDark,
+        "Tokyo Night" => Msg::ThemeDescTokyoNight,
+        "Catppuccin Mocha" => Msg::ThemeDescCatppuccin,
+        "Dracula" => Msg::ThemeDescDracula,
+        "Gruvbox Dark" => Msg::ThemeDescGruvbox,
+        "One Dark" => Msg::ThemeDescOneDark,
+        "Rosé Pine" => Msg::ThemeDescRosePine,
+        "Everforest" => Msg::ThemeDescEverforest,
+        "Kanagawa" => Msg::ThemeDescKanagawa,
+        "Nord" => Msg::ThemeDescNord,
+        "Monokai" => Msg::ThemeDescMonokai,
+        "Cyberpunk" => Msg::ThemeDescCyberpunk,
+        "Solarized Dark" => Msg::ThemeDescSolarizedDark,
+        "Claro" => Msg::ThemeDescLight,
+        "Solarized Light" => Msg::ThemeDescSolarizedLight,
+        _ => Msg::ThemeDescCustom,
+    })
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::app::selection::{
     ghost_overlaps_text, input_line_text, line_content_range, normalize_selection, pos_to_cell,
     prompt_content_start, read_clipboard_text, selected_text, word_range_at,
 };
+use crate::i18n::{tr, tr_with, Msg};
 use crate::app::style::{to_color32, SUGGESTION};
 use crate::app::urls::{open_external_url, url_at_cell};
 use crate::app::GlyphApp;
@@ -78,7 +79,7 @@ impl GlyphApp {
                     if let Some(url) = url_at_cell(&pane.term, cell.row, cell.col)
                     {
                         open_external_url(&url);
-                        out.status = Some(format!("Abriendo {url}"));
+                        out.status = Some(tr_with(Msg::OpeningUrl, &[&url]));
                     }
                 }
             }
@@ -755,31 +756,31 @@ fn pane_context_menu(
         let mut ctx_clear_terminal = false;
         pane_resp.context_menu(|ui| {
             ui.set_min_width(180.0);
-            if multiple_panes && ui.button("Cerrar panel").clicked() {
+            if multiple_panes && ui.button(tr(Msg::MenuClosePane)).clicked() {
                 out.close = true;
                 ui.close_menu();
             }
             if multiple_panes {
                 ui.separator();
             }
-            if ui.button("Copiar        (Ctrl+Shift+C)").clicked() {
+            if ui.button(tr(Msg::MenuCopy)).clicked() {
                 ctx_copy = true;
                 ui.close_menu();
             }
-            if ui.button("Pegar         (Ctrl+Shift+V)").clicked() {
+            if ui.button(tr(Msg::MenuPaste)).clicked() {
                 ctx_paste = true;
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Seleccionar todo").clicked() {
+            if ui.button(tr(Msg::MenuSelectAll)).clicked() {
                 ctx_select_all = true;
                 ui.close_menu();
             }
-            if ui.button("Limpiar selección").clicked() {
+            if ui.button(tr(Msg::MenuClearSelection)).clicked() {
                 ctx_clear_selection = true;
                 ui.close_menu();
             }
-            if ui.button("Limpiar").clicked() {
+            if ui.button(tr(Msg::MenuClear)).clicked() {
                 ctx_clear_terminal = true;
                 ui.close_menu();
             }
@@ -790,7 +791,7 @@ fn pane_context_menu(
                 _ => String::new(),
             };
             if text.trim().is_empty() {
-                out.status = Some("Nada seleccionado para copiar".to_string());
+                out.status = Some(tr(Msg::NothingToCopy).to_string());
             } else {
                 out.copy_text = Some(text);
             }
@@ -801,13 +802,13 @@ fn pane_context_menu(
                 pane.sel_end = None;
                 let ok = pane.write_input(&text).is_ok();
                 out.status = Some(if ok {
-                    "Texto pegado".to_string()
+                    tr(Msg::Pasted).to_string()
                 } else {
-                    "No se pudo pegar".to_string()
+                    tr(Msg::PasteFailed).to_string()
                 });
             } else {
                 out.status =
-                    Some("No se pudo leer el portapapeles (usa Ctrl+Shift+V)".to_string());
+                    Some(tr(Msg::ClipboardReadFailedHint).to_string());
             }
         }
         if ctx_select_all {

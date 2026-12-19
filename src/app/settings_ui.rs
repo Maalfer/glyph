@@ -7,12 +7,13 @@ use super::shell_integration::{
     ensure_shell_integration, prompt_colors, prompt_style_label, PROMPT_STYLES,
 };
 use super::settings::{
-    render_prompt_preview, settings_nav_item, settings_section, styled_text_edit, SettingsColors,
-    SETTINGS_CATEGORIES, SETTINGS_FOOTER_RESERVE, SETTINGS_HEADER_RESERVE, SETTINGS_MODAL_MIN_SIZE,
-    SETTINGS_MODAL_SIZE, SETTINGS_SIDEBAR_WIDTH,
+    render_prompt_preview, settings_nav_item, settings_section, settings_tab_label,
+    styled_text_edit, SettingsColors, SETTINGS_CATEGORIES, SETTINGS_FOOTER_RESERVE,
+    SETTINGS_HEADER_RESERVE, SETTINGS_MODAL_MIN_SIZE, SETTINGS_MODAL_SIZE, SETTINGS_SIDEBAR_WIDTH,
 };
 use super::style::{blend_color, to_color32};
 use super::titles::theme_description;
+use crate::i18n::{language, tr, tr_with, Language, Msg};
 use crate::shortcuts::{Action, Shortcuts};
 use eframe::egui::{self, Color32, RichText, Stroke};
 
@@ -59,7 +60,7 @@ impl GlyphApp {
                 ui.set_min_size(modal_size);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Ajustes")
+                        RichText::new(tr(Msg::SettingsTitle))
                             .color(colors.text)
                             .strong()
                             .size(15.0),
@@ -86,11 +87,11 @@ impl GlyphApp {
                             4.0,
                             blend_color(colors.panel, colors.bg, 0.45),
                         );
-                        for (value, icon, label) in SETTINGS_CATEGORIES {
+                        for (value, icon) in SETTINGS_CATEGORIES {
                             settings_nav_item(
                                 ui,
                                 icon,
-                                label,
+                                settings_tab_label(value),
                                 self.settings_tab == value,
                                 &mut self.settings_tab,
                                 value,
@@ -135,7 +136,7 @@ impl GlyphApp {
                             .size(11.0),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cerrar").clicked() {
+                        if ui.button(tr(Msg::CloseButton)).clicked() {
                             close = true;
                         }
                     });
@@ -149,14 +150,13 @@ impl GlyphApp {
 
     /// Settings page: theme picker.
     pub(super) fn settings_page_temas(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
-        ui.label(RichText::new("Temas").color(c.accent).strong().size(14.0));
         ui.label(
-            RichText::new(
-                "Elige los colores de la terminal; el prompt unificado siempre usa los del tema activo.",
-            )
-            .color(c.muted)
-            .size(11.5),
+            RichText::new(tr(Msg::ThemesPageTitle))
+                .color(c.accent)
+                .strong()
+                .size(14.0),
         );
+        ui.label(RichText::new(tr(Msg::ThemesPageDesc)).color(c.muted).size(11.5));
         ui.add_space(10.0);
         // Index-based loop: cloning `self.themes` every frame while the
         // settings are open was a per-frame allocation for nothing. The
@@ -205,7 +205,11 @@ impl GlyphApp {
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let btn = if selected { "Activo" } else { "Aplicar" };
+                        let btn = if selected {
+                            tr(Msg::ThemeButtonActive)
+                        } else {
+                            tr(Msg::ThemeButtonApply)
+                        };
                         if ui.add_enabled(!selected, egui::Button::new(btn)).clicked() {
                             apply = true;
                         }
@@ -223,19 +227,15 @@ impl GlyphApp {
     /// Settings page: visual settings (font size, cursor, prompt).
     pub(super) fn settings_page_apariencia(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
         ui.label(
-            RichText::new("Apariencia")
+            RichText::new(tr(Msg::AppearancePageTitle))
                 .color(c.accent)
                 .strong()
                 .size(14.0),
         );
-        ui.label(
-            RichText::new("Fuente, cursor y prompt.")
-                .color(c.muted)
-                .size(11.5),
-        );
+        ui.label(RichText::new(tr(Msg::AppearancePageDesc)).color(c.muted).size(11.5));
         ui.add_space(10.0);
 
-        settings_section(ui, "Tamaño de fuente", c, |ui| {
+        settings_section(ui, tr(Msg::FontSectionTitle), c, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("A-").clicked() {
                     self.font_size = (self.font_size - 1.0).max(8.0);
@@ -252,7 +252,7 @@ impl GlyphApp {
                     self.save_settings();
                     ui.ctx().request_repaint();
                 }
-                if ui.button("Restablecer").clicked() {
+                if ui.button(tr(Msg::ResetButton)).clicked() {
                     self.font_size = 14.0;
                     self.save_settings();
                     ui.ctx().request_repaint();
@@ -261,14 +261,8 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Cursor", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Estilo del cursor en el panel activo. Se vuelve hueco cuando la ventana pierde el foco.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
+        settings_section(ui, tr(Msg::CursorSectionTitle), c, |ui| {
+            ui.label(RichText::new(tr(Msg::CursorSectionDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 for style in CURSOR_STYLES {
@@ -289,33 +283,27 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Prompt", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Prompt unificado de Glyph con los colores del tema activo: idéntico en macOS, Ubuntu, Pop!_OS, Kali, etc. Muestra usuario@host, ruta y rama de git, y el ❯ se vuelve rojo si el comando anterior falló. Aplica a zsh y bash en nuevas pestañas; fish mantiene el suyo.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
+        settings_section(ui, tr(Msg::PromptSectionTitle), c, |ui| {
+            ui.label(RichText::new(tr(Msg::PromptSectionDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
             if ui
-                .checkbox(&mut self.glyph_prompt, "Usar el prompt unificado de Glyph")
+                .checkbox(&mut self.glyph_prompt, tr(Msg::UnifiedPromptCheckbox))
                 .changed()
             {
                 ensure_shell_integration(&self.theme, &self.prompt_style, self.glyph_prompt);
                 self.save_settings();
                 self.set_status(
                     if self.glyph_prompt {
-                        "Prompt unificado activado (nuevas pestañas)"
+                        tr(Msg::UnifiedPromptOn)
                     } else {
-                        "Prompt del sistema activado (nuevas pestañas)"
+                        tr(Msg::UnifiedPromptOff)
                     }
                     .to_string(),
                 );
             }
             if self.glyph_prompt {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Estilo").color(c.muted));
+                ui.label(RichText::new(tr(Msg::StyleLabel)).color(c.muted));
                 ui.horizontal(|ui| {
                     for style in PROMPT_STYLES {
                         let selected = self.prompt_style == style;
@@ -334,7 +322,7 @@ impl GlyphApp {
                     }
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new("Vista previa").color(c.muted));
+                ui.label(RichText::new(tr(Msg::PreviewLabel)).color(c.muted));
                 render_prompt_preview(ui, &self.prompt_style, &prompt_colors(&self.theme));
             }
         });
@@ -344,116 +332,120 @@ impl GlyphApp {
     /// scrollback).
     pub(super) fn settings_page_configuracion(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
         ui.label(
-            RichText::new("Configuración")
+            RichText::new(tr(Msg::GeneralPageTitle))
                 .color(c.accent)
                 .strong()
                 .size(14.0),
         );
-        ui.label(
-            RichText::new("Comportamiento de la terminal: arranque, shell, selección e historial.")
-                .color(c.muted)
-                .size(11.5),
-        );
+        ui.label(RichText::new(tr(Msg::GeneralPageDesc)).color(c.muted).size(11.5));
         ui.add_space(10.0);
 
-        settings_section(ui, "Directorio inicial", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
+        // Interface language: applies globally the moment it is picked.
+        settings_section(ui, tr(Msg::LanguageSectionTitle), c, |ui| {
+            ui.label(RichText::new(tr(Msg::LanguageSectionDesc)).color(c.muted).size(11.5));
+            ui.add_space(4.0);
+            let current = language();
+            egui::ComboBox::from_id_salt("glyph_language")
+                .width(160.0)
+                .selected_text(current.label())
+                .show_ui(ui, |ui| {
+                    for lang in Language::ALL {
+                        let selected = current == lang;
+                        if ui
+                            .selectable_label(selected, lang.label())
+                            .clicked()
+                            && !selected
+                        {
+                            self.apply_language(lang, ui.ctx());
+                        }
+                    }
+                });
+        });
+        ui.add_space(8.0);
+
+        settings_section(ui, tr(Msg::StartupDirSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::StartupDirDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Ruta").color(c.muted));
+                ui.label(RichText::new(tr(Msg::PathLabel)).color(c.muted));
                 styled_text_edit(
                     ui,
                     &mut self.startup_dir_edit,
                     if cfg!(windows) {
-                        "Opcional · ej: C:\\Users\\tu-usuario\\proyectos"
+                        tr(Msg::PathExampleWin)
                     } else {
-                        "Opcional · ej: /home/tu-usuario/proyectos"
+                        tr(Msg::PathExampleUnix)
                     },
                     300.0,
                     blend_color(c.text, c.bg, 0.7),
                 );
-                if ui.button("Aplicar").clicked() {
+                if ui.button(tr(Msg::ApplyButton)).clicked() {
                     let p = self.startup_dir_edit.trim().to_string();
                     if p.is_empty() {
                         self.startup_dir.clear();
                         self.save_settings();
-                        self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                        self.set_status(tr(Msg::StartupDirUserHome).to_string());
                     } else if std::path::Path::new(&p).is_dir() {
                         self.startup_dir = p;
                         self.save_settings();
-                        self.set_status("Directorio inicial actualizado".to_string());
+                        self.set_status(tr(Msg::StartupDirUpdated).to_string());
                     } else {
-                        self.set_status("La ruta no existe o no es un directorio".to_string());
+                        self.set_status(tr(Msg::StartupDirInvalid).to_string());
                     }
                 }
-                if ui.button("Restablecer").clicked() {
+                if ui.button(tr(Msg::ResetButton)).clicked() {
                     self.startup_dir.clear();
                     self.startup_dir_edit.clear();
                     self.save_settings();
-                    self.set_status("Directorio inicial: carpeta de usuario".to_string());
+                    self.set_status(tr(Msg::StartupDirUserHome).to_string());
                 }
             });
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Shell", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Comando de shell para nuevas pestañas. Vacío = shell por defecto del sistema.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
+        settings_section(ui, tr(Msg::ShellSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::ShellDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Ruta").color(c.muted));
+                ui.label(RichText::new(tr(Msg::PathLabel)).color(c.muted));
                 styled_text_edit(
                     ui,
                     &mut self.shell_command_edit,
                     if cfg!(windows) {
-                        "Opcional · ej: pwsh.exe"
+                        tr(Msg::ShellExampleWin)
                     } else {
-                        "Opcional · ej: /usr/bin/fish"
+                        tr(Msg::ShellExampleUnix)
                     },
                     300.0,
                     blend_color(c.text, c.bg, 0.7),
                 );
-                if ui.button("Aplicar").clicked() {
+                if ui.button(tr(Msg::ApplyButton)).clicked() {
                     let p = self.shell_command_edit.trim().to_string();
                     if p.is_empty() {
                         self.shell_command.clear();
                         self.save_settings();
-                        self.set_status("Shell por defecto del sistema".to_string());
+                        self.set_status(tr(Msg::ShellSystemDefault).to_string());
                     } else if std::path::Path::new(&p).exists() {
                         self.shell_command = p;
                         self.save_settings();
-                        self.set_status("Shell actualizada (se usa en nuevas pestañas)".to_string());
+                        self.set_status(tr(Msg::ShellUpdated).to_string());
                     } else {
-                        self.set_status("El ejecutable no existe".to_string());
+                        self.set_status(tr(Msg::ShellNotFound).to_string());
                     }
                 }
-                if ui.button("Restablecer").clicked() {
+                if ui.button(tr(Msg::ResetButton)).clicked() {
                     self.shell_command.clear();
                     self.shell_command_edit.clear();
                     self.save_settings();
-                    self.set_status("Shell por defecto del sistema".to_string());
+                    self.set_status(tr(Msg::ShellSystemDefault).to_string());
                 }
             });
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Selección", c, |ui| {
+        settings_section(ui, tr(Msg::SelectionSectionTitle), c, |ui| {
             if ui
-                .checkbox(
-                    &mut self.copy_on_select,
-                    "Copiar automáticamente al seleccionar",
-                )
+                .checkbox(&mut self.copy_on_select, tr(Msg::CopyOnSelectCheckbox))
                 .changed()
             {
                 self.save_settings();
@@ -461,14 +453,8 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Scrollback", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Líneas de historial que conservan todos los paneles; el cambio se aplica al instante.",
-                )
-                .color(c.muted)
-                .size(11.5),
-            );
+        settings_section(ui, tr(Msg::ScrollbackSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::ScrollbackDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
             let current = self.active_pane().term.max_scrollback;
             ui.horizontal(|ui| {
@@ -491,7 +477,7 @@ impl GlyphApp {
                     }
                 }
                 ui.label(
-                    RichText::new(format!("Actual: {current} líneas"))
+                    RichText::new(tr_with(Msg::ScrollbackCurrent, &[&current.to_string()]))
                         .color(c.muted)
                         .size(11.5),
                 );
@@ -502,27 +488,18 @@ impl GlyphApp {
     /// Settings page: keyboard shortcut editor.
     pub(super) fn settings_page_atajos(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
         ui.label(
-            RichText::new("Atajos de teclado")
+            RichText::new(tr(Msg::ShortcutsPageTitle))
                 .color(c.accent)
                 .strong()
                 .size(14.0),
         );
-        ui.label(
-            RichText::new(
-                "Haz clic en una combinación y pulsa la nueva. Esc cancela la grabación. Los atajos se guardan al instante.",
-            )
-            .color(c.muted)
-            .size(11.5),
-        );
+        ui.label(RichText::new(tr(Msg::ShortcutsPageDesc)).color(c.muted).size(11.5));
         if let Some(action) = self.rebinding_shortcut {
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!(
-                    "Grabando «{}»: pulsa la combinación (Esc para cancelar).",
-                    action.label()
-                ))
-                .color(c.accent)
-                .size(11.5),
+                RichText::new(tr_with(Msg::RecordingHint, &[action.label()]))
+                    .color(c.accent)
+                    .size(11.5),
             );
         }
         if let Some(err) = &self.shortcut_error {
@@ -536,7 +513,7 @@ impl GlyphApp {
         ui.add_space(8.0);
         let groups: [(&str, &[Action]); 5] = [
             (
-                "Pestañas",
+                tr(Msg::GroupTabs),
                 &[
                     Action::NewTab,
                     Action::CloseTab,
@@ -546,7 +523,7 @@ impl GlyphApp {
                 ],
             ),
             (
-                "División de paneles",
+                tr(Msg::GroupPaneSplitting),
                 &[
                     Action::SplitVertical,
                     Action::SplitHorizontal,
@@ -556,7 +533,7 @@ impl GlyphApp {
                 ],
             ),
             (
-                "Moverse entre paneles",
+                tr(Msg::GroupPaneFocus),
                 &[
                     Action::FocusLeft,
                     Action::FocusRight,
@@ -565,7 +542,7 @@ impl GlyphApp {
                 ],
             ),
             (
-                "Redimensionar paneles",
+                tr(Msg::GroupPaneResize),
                 &[
                     Action::ResizeLeft,
                     Action::ResizeRight,
@@ -574,7 +551,7 @@ impl GlyphApp {
                 ],
             ),
             (
-                "Aplicación",
+                tr(Msg::GroupApp),
                 &[
                     Action::OpenSettings,
                     Action::ZoomIn,
@@ -597,7 +574,7 @@ impl GlyphApp {
                         );
                         let capturing = self.rebinding_shortcut == Some(*action);
                         let label = if capturing {
-                            "Pulsa una combinación…".to_string()
+                            tr(Msg::RecordingPlaceholder).to_string()
                         } else {
                             self.shortcuts.binding(*action).display()
                         };
@@ -621,17 +598,14 @@ impl GlyphApp {
                                         .color(if is_default { c.muted } else { c.text }),
                                 ),
                             )
-                            .on_hover_text("Restablecer atajo predeterminado")
+                            .on_hover_text(tr(Msg::ResetShortcutHover))
                             .clicked()
                         {
                             self.shortcuts.reset(*action);
                             self.rebinding_shortcut = None;
                             self.shortcut_error = None;
                             self.save_settings();
-                            self.set_status(format!(
-                                "Atajo restablecido: {}",
-                                action.label()
-                            ));
+                            self.set_status(tr_with(Msg::ShortcutResetOne, &[action.label()]));
                         }
                     });
                 }
@@ -639,34 +613,29 @@ impl GlyphApp {
             ui.add_space(6.0);
         }
         ui.add_space(4.0);
-        if ui.button("Restablecer todos los atajos").clicked() {
+        if ui.button(tr(Msg::ResetAllShortcutsButton)).clicked() {
             self.shortcuts = Shortcuts::default();
             self.rebinding_shortcut = None;
             self.shortcut_error = None;
             self.save_settings();
-            self.set_status("Atajos restablecidos".to_string());
+            self.set_status(tr(Msg::ShortcutsResetAll).to_string());
         }
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Copiar/pegar (Ctrl+Shift+C / V), el zoom con Ctrl+rueda y el cambio rápido de pestaña son fijos y no se pueden reasignar aquí.",
-            )
-            .color(c.muted)
-            .size(11.0),
-        );
+        ui.label(RichText::new(tr(Msg::ShortcutsFixedNote)).color(c.muted).size(11.0));
     }
 
     /// Settings page: quick help.
     pub(super) fn settings_page_ayuda(&mut self, ui: &mut egui::Ui, c: &SettingsColors) {
-        ui.label(RichText::new("Ayuda").color(c.accent).strong().size(14.0));
         ui.label(
-            RichText::new("Guía rápida de atajos, ratón y funciones de Glyph.")
-                .color(c.muted)
-                .size(11.5),
+            RichText::new(tr(Msg::HelpPageTitle))
+                .color(c.accent)
+                .strong()
+                .size(14.0),
         );
+        ui.label(RichText::new(tr(Msg::HelpPageDesc)).color(c.muted).size(11.5));
         ui.add_space(10.0);
 
-        settings_section(ui, "Atajos de teclado", c, |ui| {
+        settings_section(ui, tr(Msg::HelpKeyboardSection), c, |ui| {
             let quick_switch = if cfg!(target_os = "macos") {
                 "⌘1 … ⌘9"
             } else {
@@ -689,9 +658,9 @@ impl GlyphApp {
                         self.shortcuts.binding(Action::NextTab).display(),
                         self.shortcuts.binding(Action::PrevTab).display()
                     ),
-                    "Cambiar de pestaña",
+                    tr(Msg::HelpSwitchTabs),
                 ),
-                (quick_switch.to_string(), "Ir a pestaña específica"),
+                (quick_switch.to_string(), tr(Msg::HelpGoToTab)),
                 (
                     self.shortcuts.binding(Action::RenameTab).display(),
                     "Renombrar pestaña",
@@ -716,7 +685,7 @@ impl GlyphApp {
                         self.shortcuts.binding(Action::FocusUp).display(),
                         self.shortcuts.binding(Action::FocusDown).display()
                     ),
-                    "Moverse entre paneles",
+                    tr(Msg::HelpMoveBetweenPanes),
                 ),
                 (
                     format!(
@@ -726,16 +695,16 @@ impl GlyphApp {
                         self.shortcuts.binding(Action::ResizeUp).display(),
                         self.shortcuts.binding(Action::ResizeDown).display()
                     ),
-                    "Mover divisores",
+                    tr(Msg::HelpMoveDividers),
                 ),
-                ("Tab / →".to_string(), "Aceptar sugerencia inline"),
-                ("↑ / ↓".to_string(), "Historial de comandos"),
-                (copy_paste.to_string(), "Copiar / pegar"),
+                ("Tab / →".to_string(), tr(Msg::HelpAcceptSuggestion)),
+                ("↑ / ↓".to_string(), tr(Msg::HelpCommandHistory)),
+                (copy_paste.to_string(), tr(Msg::HelpCopyPaste)),
                 (
                     self.shortcuts.binding(Action::OpenSettings).display(),
                     "Abrir ajustes",
                 ),
-                ("Ctrl+scroll".to_string(), "Zoom continuo"),
+                ("Ctrl+scroll".to_string(), tr(Msg::HelpContinuousZoom)),
             ];
             ui.columns(2, |cols| {
                 for (i, (k, v)) in items.iter().enumerate() {
@@ -754,18 +723,18 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Ratón y selección", c, |ui| {
+        settings_section(ui, tr(Msg::HelpMouseSection), c, |ui| {
             let items = [
-                ("Arrastrar", "Seleccionar texto"),
-                ("Doble clic en texto", "Seleccionar palabra"),
-                ("Triple clic", "Seleccionar línea (sin el prompt)"),
-                ("⌘/Win + clic en URL", "Abrir en el navegador"),
-                ("Clic derecho en panel", "Copiar / pegar / limpiar"),
-                ("Doble clic en pestaña", "Renombrar y colorear"),
-                ("Clic derecho en pestaña", "Menú de pestaña"),
-                ("Doble clic en la barra", "Maximizar / restaurar"),
-                ("Scroll", "Desplazar historial"),
-                ("Ctrl+scroll", "Zoom de fuente"),
+                (tr(Msg::HelpMouseDrag), tr(Msg::HelpMouseDragDesc)),
+                (tr(Msg::HelpMouseWord), tr(Msg::HelpMouseWordDesc)),
+                (tr(Msg::HelpMouseTriple), tr(Msg::HelpMouseTripleDesc)),
+                (tr(Msg::HelpMouseUrl), tr(Msg::HelpMouseUrlDesc)),
+                (tr(Msg::HelpMousePaneMenu), tr(Msg::HelpMousePaneMenuDesc)),
+                (tr(Msg::HelpMouseTabDouble), tr(Msg::HelpMouseTabDoubleDesc)),
+                (tr(Msg::HelpMouseTabMenu), tr(Msg::HelpMouseTabMenuDesc)),
+                (tr(Msg::HelpMouseBarDouble), tr(Msg::HelpMouseBarDoubleDesc)),
+                (tr(Msg::HelpMouseScroll), tr(Msg::HelpMouseScrollDesc)),
+                (tr(Msg::HelpMouseZoom), tr(Msg::HelpMouseZoomDesc)),
             ];
             for (k, v) in items {
                 ui.horizontal_wrapped(|ui| {
@@ -778,37 +747,27 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Sugerencias inline", c, |ui| {
-            ui.label(
-                RichText::new(
-                    "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial de comandos (el de tu shell y el ejecutado en este panel).",
-                )
-                .color(c.text)
-                .size(11.5),
-            );
+        settings_section(ui, tr(Msg::HelpSuggestionsSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::HelpSuggestionsBody)).color(c.text).size(11.5));
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Pulsa Tab o → para aceptar la sugerencia (Ctrl+→ acepta solo una palabra), o sigue escribiendo para ignorarla.")
+                RichText::new(tr(Msg::HelpSuggestionsAccept))
                     .color(c.muted)
                     .size(11.5),
             );
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Personalización", c, |ui| {
-            ui.label(RichText::new("• Temas: 15 temas predefinidos con colores armónicos").color(c.text).size(11.5));
-            ui.label(RichText::new("• Fuente: ajusta el tamaño con Ctrl+rueda, Ctrl+=/- o los botones A-/A+").color(c.text).size(11.5));
-            ui.label(RichText::new("• Pestañas: renombra y asigna colores personalizados").color(c.text).size(11.5));
-            ui.label(RichText::new("• Scrollback: hasta 10.000 líneas de historial").color(c.text).size(11.5));
+        settings_section(ui, tr(Msg::HelpCustomSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::HelpCustomThemes)).color(c.text).size(11.5));
+            ui.label(RichText::new(tr(Msg::HelpCustomFont)).color(c.text).size(11.5));
+            ui.label(RichText::new(tr(Msg::HelpCustomTabs)).color(c.text).size(11.5));
+            ui.label(RichText::new(tr(Msg::HelpCustomScrollback)).color(c.text).size(11.5));
         });
         ui.add_space(8.0);
 
-        settings_section(ui, "Autoría", c, |ui| {
-            ui.label(
-                RichText::new("Glyph Terminal creado por Maalfer.")
-                    .color(c.text)
-                    .size(11.5),
-            );
+        settings_section(ui, tr(Msg::HelpAuthorSection), c, |ui| {
+            ui.label(RichText::new(tr(Msg::HelpAuthorBody)).color(c.text).size(11.5));
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("LinkedIn:").color(c.muted).size(11.5));
                 ui.hyperlink_to(

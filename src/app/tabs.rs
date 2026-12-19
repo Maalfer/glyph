@@ -5,6 +5,7 @@ use super::shell_integration::ensure_shell_integration;
 use super::panes::{moved_active_index, Pane, PaneNode, Tab};
 use super::style::setup_style;
 use super::titles::resolve_tab_title;
+use crate::i18n::{tr, tr_with, Msg};
 use crate::pty::PtyHandle;
 use crate::shortcuts::Action;
 use crate::terminal::Theme;
@@ -63,9 +64,9 @@ impl GlyphApp {
                 self.tabs[self.active].active_pane_id = new_id;
                 let pane = self.tabs[self.active].panes.last().unwrap();
                 self.wire_pty_wake(&pane.pty);
-                self.set_status(if vertical { "Panel dividido (columnas)" } else { "Panel dividido (filas)" });
+                self.set_status(tr(if vertical { Msg::PaneSplitCols } else { Msg::PaneSplitRows }).to_string());
             }
-            Err(e) => self.set_status(format!("No se pudo dividir: {e}")),
+            Err(e) => self.set_status(tr_with(Msg::SplitFailed, &[&e.to_string()])),
         }
     }
     pub(super) fn close_active_pane(&mut self) {
@@ -75,7 +76,7 @@ impl GlyphApp {
         }
         let id = self.tabs[self.active].active_pane_id;
         self.tabs[self.active].remove_pane(id);
-        self.set_status("Panel cerrado".to_string());
+        self.set_status(tr(Msg::PaneClosed).to_string());
     }
     /// Move keyboard focus to the nearest pane in the given direction
     /// (Shift+arrows by default). Uses the pane rectangles from the last
@@ -203,9 +204,9 @@ impl GlyphApp {
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.refresh_tab_titles();
-                self.set_status(format!("Nueva pestaña {}", index + 1));
+                self.set_status(tr_with(Msg::NewTabCreated, &[&(index + 1).to_string()]));
             }
-            Err(e) => self.set_status(format!("No se pudo crear pestaña: {e}")),
+            Err(e) => self.set_status(tr_with(Msg::NewTabFailed, &[&e.to_string()])),
         }
     }
     pub(super) fn refresh_tab_titles(&mut self) {
@@ -260,7 +261,7 @@ impl GlyphApp {
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
-        self.set_status("Pestaña cerrada".to_string());
+        self.set_status(tr(Msg::TabClosed).to_string());
     }
     pub(super) fn apply_theme(&mut self, theme: Theme, ctx: &egui::Context) {
         self.theme = theme.clone();
@@ -273,7 +274,7 @@ impl GlyphApp {
         // Regenerate the shell integration files so new tabs pick up the
         // prompt colors of the new theme (existing shells keep theirs).
         ensure_shell_integration(&theme, &self.prompt_style, self.glyph_prompt);
-        self.set_status(format!("Tema aplicado: {}", theme.name));
+        self.set_status(tr_with(Msg::ThemeApplied, &[&theme.name]));
         self.save_settings();
     }
     /// Open the unified tab-edit modal (name + color) for `tab_index`.

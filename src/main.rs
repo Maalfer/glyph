@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod i18n;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_window;
@@ -95,21 +96,23 @@ fn canonical_path(path: std::path::PathBuf) -> std::path::PathBuf {
 }
 
 fn print_help() {
-    println!("Glyph Terminal - terminal moderna escrita en Rust");
+    use i18n::{tr, Msg};
+    println!("Glyph Terminal — {}", tr(Msg::CliTagline));
     println!();
-    println!("Uso: glyph-terminal [OPCION] [RUTA]");
+    println!("{}", tr(Msg::CliUsage));
     println!();
-    println!("Sin opciones abre la ventana de Glyph Terminal.");
-    println!("RUTA puede ser una carpeta o un script de shell.");
+    println!("{}", tr(Msg::CliHelpIntro));
+    println!("{}", tr(Msg::CliHelpPathLine));
     println!();
-    println!("Opciones:");
-    println!("  -V, --version  Muestra la version y sale");
-    println!("  -h, --help     Muestra esta ayuda y sale");
-    println!("      --cwd DIR  Abrir la terminal en la carpeta DIR");
+    println!("{}", tr(Msg::CliHelpOptions));
+    println!("  -V, --version  {}", tr(Msg::CliHelpVersion));
+    println!("  -h, --help     {}", tr(Msg::CliHelpHelp));
+    println!("      --cwd DIR  {}", tr(Msg::CliHelpCwd));
 }
 
 fn main() -> Result<()> {
     env_logger::init();
+    i18n::set_language(app::initial_language());
 
     // Handle CLI flags before spawning any PTY or GUI, so the binary stays
     // scriptable and testable (e.g. `brew test`).
@@ -129,8 +132,8 @@ fn main() -> Result<()> {
             }
             "--cwd" => {
                 let Some(value) = iter.next() else {
-                    eprintln!("Falta la carpeta despues de --cwd");
-                    eprintln!("Prueba 'glyph-terminal --help' para ver las opciones disponibles.");
+                    eprintln!("{}", i18n::tr(i18n::Msg::CliMissingDir));
+                    eprintln!("{}", i18n::tr(i18n::Msg::CliTryHelp));
                     std::process::exit(2);
                 };
                 cli_cwd = Some(canonical_path(std::path::PathBuf::from(value)));
@@ -142,8 +145,8 @@ fn main() -> Result<()> {
                 break;
             }
             other if other.starts_with('-') => {
-                eprintln!("Argumento desconocido: {other}");
-                eprintln!("Prueba 'glyph-terminal --help' para ver las opciones disponibles.");
+                eprintln!("{}", i18n::tr_with(i18n::Msg::CliUnknownArg, &[other]));
+                eprintln!("{}", i18n::tr(i18n::Msg::CliTryHelp));
                 std::process::exit(2);
             }
             other => positional.push(canonical_path(std::path::PathBuf::from(other))),

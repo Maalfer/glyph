@@ -9,6 +9,7 @@ use super::keys::{
 use super::selection::{
     normalize_selection, read_clipboard_text, selected_text, selection_deletion_payload,
 };
+use crate::i18n::{tr, tr_with, Msg};
 use crate::shortcuts::{Action, Binding};
 use crate::terminal::MouseMode;
 use eframe::egui::{self, Key};
@@ -44,8 +45,7 @@ impl GlyphApp {
                 && key.name().len() > 1
                 && key.name()[1..].chars().all(|c| c.is_ascii_digit());
             if !binding.ctrl && !binding.shift && !binding.alt && !is_function_key {
-                self.shortcut_error =
-                    Some("Añade al menos Ctrl, Alt o Shift a la combinación".to_string());
+                self.shortcut_error = Some(tr(Msg::ShortcutNeedsModifier).to_string());
                 continue;
             }
             match self.shortcuts.try_set(action, binding) {
@@ -53,13 +53,11 @@ impl GlyphApp {
                     self.rebinding_shortcut = None;
                     self.shortcut_error = None;
                     self.save_settings();
-                    self.set_status(format!("Atajo actualizado: {}", action.label()));
+                    self.set_status(tr_with(Msg::ShortcutUpdated, &[action.label()]));
                 }
                 Err(other) => {
-                    self.shortcut_error = Some(format!(
-                        "Esa combinación ya está asignada a «{}»",
-                        other.label()
-                    ));
+                    self.shortcut_error =
+                        Some(tr_with(Msg::ShortcutInUse, &[other.label()]));
                 }
             }
         }
@@ -259,11 +257,11 @@ impl GlyphApp {
             }
         };
         if text.trim().is_empty() {
-            self.set_status("Nada seleccionado para copiar".to_string());
+            self.set_status(tr(Msg::NothingToCopy).to_string());
             return false;
         }
         ctx.copy_text(text);
-        self.set_status("Contenido copiado".to_string());
+        self.set_status(tr(Msg::Copied).to_string());
         true
     }
 
@@ -341,7 +339,7 @@ impl GlyphApp {
             return;
         }
         let Some(payload) = format_dropped_paths(&dropped) else {
-            self.set_status("El elemento arrastrado no es un archivo");
+            self.set_status(tr(Msg::DropNotAFile));
             return;
         };
         // Route to the pane under the pointer when the tab has splits.
@@ -361,9 +359,9 @@ impl GlyphApp {
         self.send_text_to_pane(target, &payload);
         let count = dropped.iter().filter(|f| f.path.is_some()).count();
         self.set_status(if count <= 1 {
-            "Ruta insertada".to_string()
+            tr(Msg::PathInserted).to_string()
         } else {
-            format!("{count} rutas insertadas")
+            tr_with(Msg::PathsInserted, &[&count.to_string()])
         });
     }
 
@@ -590,7 +588,7 @@ impl GlyphApp {
             if let Some(text) = read_clipboard_text() {
                 paste_text = Some(text);
             } else {
-                self.set_status("No se pudo leer el portapapeles".to_string());
+                self.set_status(tr(Msg::ClipboardReadFailed).to_string());
             }
         }
 

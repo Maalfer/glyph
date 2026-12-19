@@ -27,10 +27,16 @@ mod ui;
 mod urls;
 
 pub use config::initial_spawn_params;
+
+/// Language stored in the config, for the CLI before the UI exists.
+pub fn initial_language() -> Language {
+    Language::from_id(&config::load_config().language)
+}
 pub(crate) use shell_integration::shell_integration;
 #[cfg(windows)]
 pub(crate) use shell_integration::ensure_powershell_cwd_integration;
 
+use crate::i18n::{language, set_language, tr, tr_with, Language, Msg};
 use crate::pty::PtyHandle;
 use crate::shortcuts::{Action, Shortcuts};
 use crate::terminal::Theme;
@@ -55,6 +61,7 @@ pub struct GlyphApp {
     cell_font_size: Option<f32>,
     theme: Theme,
     themes: Vec<Theme>,
+    language: Language,
     startup_dir: String,
     startup_dir_edit: String,
     shell_command: String,
@@ -136,6 +143,8 @@ pub struct GlyphApp {
 impl GlyphApp {
     pub fn new(cc: &eframe::CreationContext<'_>, pty: PtyHandle, cols: usize, rows: usize) -> Self {
         let cfg = load_config();
+        // Apply the saved language before any UI string is built.
+        set_language(Language::from_id(&cfg.language));
         let themes = Theme::presets();
         let theme = themes.iter().find(|t| t.name == cfg.theme_name).cloned().unwrap_or_else(Theme::dracula);
         setup_fonts(&cc.egui_ctx);
@@ -169,6 +178,7 @@ impl GlyphApp {
             cell_font_size: None,
             theme,
             themes,
+            language: Language::from_id(&cfg.language),
             startup_dir: cfg.startup_dir.clone(),
             startup_dir_edit: cfg.startup_dir.clone(),
             shell_command: cfg.shell_command.clone(),
@@ -235,6 +245,21 @@ impl GlyphApp {
         self.status_message = Some((msg.into(), std::time::Instant::now()));
     }
 
+    /// Switch the UI language: update the global table, persist the choice
+    /// and rebuild the native macOS menu (it is built once from snapshots).
+    fn apply_language(&mut self, lang: Language, ctx: &egui::Context) {
+        if language() == lang {
+            return;
+        }
+        set_language(lang);
+        self.language = lang;
+        self.save_settings();
+        #[cfg(target_os = "macos")]
+        crate::macos_window::install_menu(ctx);
+        self.set_status(tr_with(Msg::LanguageChangedTo, &[lang.label()]));
+        ctx.request_repaint();
+    }
+
     /// Restore the persisted window geometry/fullscreen state once, on the
     /// first rendered frame (viewport commands need a live context).
     fn restore_window_state(&mut self, ctx: &egui::Context) {
@@ -265,6 +290,7 @@ impl GlyphApp {
             return;
         }
         save_config(&AppConfig {
+            language: self.language.id().to_string(),
             font_size: self.font_size,
             theme_name: self.theme.name.clone(),
             max_scrollback: self.active_pane().term.max_scrollback,
@@ -298,6 +324,7 @@ impl GlyphApp {
 
     fn save_settings(&self) {
         save_config(&AppConfig {
+            language: self.language.id().to_string(),
             font_size: self.font_size,
             theme_name: self.theme.name.clone(),
             max_scrollback: self.active_pane().term.max_scrollback,
@@ -381,7 +408,7 @@ impl GlyphApp {
             } else {
                 self.active -= dead_before_active;
             }
-            self.set_status("Un proceso de pestaña/panel terminó".to_string());
+            self.set_status(tr(Msg::PaneProcessExited).to_string());
         }
         self.pty_activity = got_output;
         // Titles can only change when the shell emits something (OSC 7/9;9

@@ -55,6 +55,8 @@ src/
 │   ├── cell.rs          Cell (glifo + estilos + flags), Cursor, SavedCursor
 │   ├── encodings.rs     URIs file:// (OSC 7), percent-decode, base64 (OSC 52)
 │   └── tests.rs         Tests de comportamiento (bytes → rejilla)
+├── i18n.rs              Localización mínima: Language global + tabla
+│                        compilación-verificada (tr/tr_with) de ~170 cadenas
 ├── shortcuts.rs         Atajos configurables: Action, Binding, Shortcuts
 ├── icons.rs             Iconos vectoriales pintados con egui
 ├── macos_window.rs      Integración nativa macOS: icono del Dock, menú
