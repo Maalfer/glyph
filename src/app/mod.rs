@@ -13,6 +13,7 @@ mod history;
 mod input;
 mod keys;
 mod modals;
+mod mouse;
 mod panes;
 mod selection;
 mod settings;
@@ -23,6 +24,7 @@ mod tabbar;
 mod tabs;
 mod titles;
 mod ui;
+mod urls;
 
 pub use config::initial_spawn_params;
 pub(crate) use shell_integration::shell_integration;

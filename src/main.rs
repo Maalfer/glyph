@@ -8,7 +8,6 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod pty;
-mod session;
 mod shortcuts;
 mod terminal;
 
