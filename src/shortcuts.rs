@@ -4,6 +4,7 @@
 //! `shortcut.<action>=...`. The settings UI records new combinations and
 //! rejects duplicates.
 
+use crate::i18n::{tr, Msg};
 use eframe::egui::{self, Key, Modifiers};
 
 /// Actions that can be bound to a keyboard shortcut.
@@ -110,32 +111,32 @@ impl Action {
         ACTIONS.iter().copied().find(|a| a.id() == id)
     }
 
-    /// Human-readable description (Spanish UI).
+    /// Human-readable description (localized).
     pub fn label(self) -> &'static str {
-        match self {
-            Action::NewTab => "Nueva pestaña",
-            Action::CloseTab => "Cerrar pestaña",
-            Action::NextTab => "Pestaña siguiente",
-            Action::PrevTab => "Pestaña anterior",
-            Action::RenameTab => "Renombrar pestaña",
-            Action::SplitVertical => "Dividir en vertical (lado a lado)",
-            Action::SplitHorizontal => "Dividir en horizontal (arriba/abajo)",
-            Action::SplitMenu => "Abrir menú de división",
-            Action::ClosePane => "Cerrar panel activo",
-            Action::CloseWindow => "Cerrar ventana actual",
-            Action::FocusLeft => "Mover foco al panel izquierdo",
-            Action::FocusRight => "Mover foco al panel derecho",
-            Action::FocusUp => "Mover foco al panel superior",
-            Action::FocusDown => "Mover foco al panel inferior",
-            Action::ResizeLeft => "Mover divisor a la izquierda",
-            Action::ResizeRight => "Mover divisor a la derecha",
-            Action::ResizeUp => "Mover divisor hacia arriba",
-            Action::ResizeDown => "Mover divisor hacia abajo",
-            Action::OpenSettings => "Abrir ajustes",
-            Action::ZoomIn => "Aumentar tamaño de fuente",
-            Action::ZoomOut => "Reducir tamaño de fuente",
-            Action::ZoomReset => "Restablecer tamaño de fuente",
-        }
+        tr(match self {
+            Action::NewTab => Msg::ShortcutNewTab,
+            Action::CloseTab => Msg::ShortcutCloseTab,
+            Action::NextTab => Msg::ShortcutNextTab,
+            Action::PrevTab => Msg::ShortcutPrevTab,
+            Action::RenameTab => Msg::ShortcutRenameTab,
+            Action::SplitVertical => Msg::ShortcutSplitVertical,
+            Action::SplitHorizontal => Msg::ShortcutSplitHorizontal,
+            Action::SplitMenu => Msg::ShortcutSplitMenu,
+            Action::ClosePane => Msg::ShortcutClosePane,
+            Action::CloseWindow => Msg::ShortcutCloseWindow,
+            Action::FocusLeft => Msg::ShortcutFocusLeft,
+            Action::FocusRight => Msg::ShortcutFocusRight,
+            Action::FocusUp => Msg::ShortcutFocusUp,
+            Action::FocusDown => Msg::ShortcutFocusDown,
+            Action::ResizeLeft => Msg::ShortcutResizeLeft,
+            Action::ResizeRight => Msg::ShortcutResizeRight,
+            Action::ResizeUp => Msg::ShortcutResizeUp,
+            Action::ResizeDown => Msg::ShortcutResizeDown,
+            Action::OpenSettings => Msg::ShortcutOpenSettings,
+            Action::ZoomIn => Msg::ShortcutZoomIn,
+            Action::ZoomOut => Msg::ShortcutZoomOut,
+            Action::ZoomReset => Msg::ShortcutZoomReset,
+        })
     }
 
     pub fn default_binding(self) -> Binding {

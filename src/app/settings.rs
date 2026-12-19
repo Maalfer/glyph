@@ -14,6 +14,7 @@ pub(super) enum SettingsTab {
 
 use super::shell_integration::PromptColors;
 use super::style::{blend_color, to_color32};
+use crate::i18n::{tr, Msg};
 use crate::icons::{self, Icon};
 use crate::terminal::Theme;
 use eframe::egui::{self, Color32, FontId, RichText, TextEdit};
@@ -32,13 +33,24 @@ pub(super) const SETTINGS_HEADER_RESERVE: f32 = 30.0;
 pub(super) const SETTINGS_FOOTER_RESERVE: f32 = 42.0;
 /// Sidebar entries of the settings dialog, in display order. Adding a new
 /// category only needs a new `SettingsTab` variant and one entry here.
-pub(super) const SETTINGS_CATEGORIES: [(SettingsTab, Icon, &str); 5] = [
-    (SettingsTab::Temas, Icon::Palette, "Temas"),
-    (SettingsTab::Apariencia, Icon::Sliders, "Apariencia"),
-    (SettingsTab::Configuracion, Icon::Gear, "Configuración"),
-    (SettingsTab::Atajos, Icon::Keyboard, "Atajos"),
-    (SettingsTab::Ayuda, Icon::Help, "Ayuda"),
+pub(super) const SETTINGS_CATEGORIES: [(SettingsTab, Icon); 5] = [
+    (SettingsTab::Temas, Icon::Palette),
+    (SettingsTab::Apariencia, Icon::Sliders),
+    (SettingsTab::Configuracion, Icon::Gear),
+    (SettingsTab::Atajos, Icon::Keyboard),
+    (SettingsTab::Ayuda, Icon::Help),
 ];
+
+/// Sidebar label of a settings category (localized).
+pub(super) fn settings_tab_label(tab: SettingsTab) -> &'static str {
+    tr(match tab {
+        SettingsTab::Temas => Msg::NavThemes,
+        SettingsTab::Apariencia => Msg::NavAppearance,
+        SettingsTab::Configuracion => Msg::NavGeneral,
+        SettingsTab::Atajos => Msg::NavShortcuts,
+        SettingsTab::Ayuda => Msg::NavHelp,
+    })
+}
 /// Live preview of a prompt style, drawn with the active theme colors.
 pub(super) fn render_prompt_preview(ui: &mut egui::Ui, style: &str, c: &PromptColors) {
     let mono = |text: &str, color: Color32| RichText::new(text.to_string()).color(color).monospace();

@@ -8,6 +8,7 @@ use crate::app::tabbar::{window_control_button, WindowControl};
 use crate::app::style::{blend_color, hover_overlay, to_color32};
 use crate::app::tabbar::{compute_tab_visuals, TAB_BAR_HEIGHT};
 use crate::app::GlyphApp;
+use crate::i18n::{tr, tr_with, Msg};
 use crate::icons::{self, Icon};
 use crate::shortcuts::Action;
 use eframe::egui::{self, Color32, FontId, Stroke};
@@ -221,11 +222,11 @@ impl GlyphApp {
                                 let icon_id = ui.id().with(("tab_action", i, "close"));
                                 let icon_resp = ui
                                     .interact(slot_rect, icon_id, egui::Sense::CLICK)
-                                    .on_hover_text(if self.tabs.len() == 1 {
-                                        "Cerrar terminal"
+                                    .on_hover_text(tr(if self.tabs.len() == 1 {
+                                        Msg::CloseTerminalHover
                                     } else {
-                                        "Cerrar pestaña"
-                                    });
+                                        Msg::CloseTabHover
+                                    }));
                                 if show_icons {
                                     let paint_slot =
                                         slot_rect.translate(egui::vec2(anim_dx, 0.0));
@@ -263,28 +264,28 @@ impl GlyphApp {
                                 let mut menu_close = false;
                                 tab_resp.context_menu(|ui| {
                                     ui.set_min_width(170.0);
-                                    if ui.button("Renombrar pestaña").clicked() {
+                                    if ui.button(tr(Msg::MenuRenameTab)).clicked() {
                                         menu_rename = true;
                                         ui.close_menu();
                                     }
                                     ui.separator();
-                                    if ui.button("Dividir lado a lado").clicked() {
+                                    if ui.button(tr(Msg::MenuSplitSide)).clicked() {
                                         menu_split_cols = true;
                                         ui.close_menu();
                                     }
-                                    if ui.button("Dividir arriba y abajo").clicked() {
+                                    if ui.button(tr(Msg::MenuSplitTopBottom)).clicked() {
                                         menu_split_rows = true;
                                         ui.close_menu();
                                     }
                                     if tab.color.is_some() {
                                         ui.separator();
-                                        if ui.button("Quitar color").clicked() {
+                                        if ui.button(tr(Msg::MenuRemoveColor)).clicked() {
                                             menu_uncolor = true;
                                             ui.close_menu();
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button("Cerrar pestaña").clicked() {
+                                    if ui.button(tr(Msg::MenuCloseTab)).clicked() {
                                         menu_close = true;
                                         ui.close_menu();
                                     }
@@ -374,9 +375,9 @@ impl GlyphApp {
                                 if plus_hover { accent } else { text },
                             );
                             if plus_resp
-                                .on_hover_text(format!(
-                                    "Nueva pestaña ({})",
-                                    self.shortcuts.binding(Action::NewTab).display()
+                                .on_hover_text(tr_with(
+                                    Msg::NewTabHover,
+                                    &[&self.shortcuts.binding(Action::NewTab).display()],
                                 ))
                                 .clicked_by(egui::PointerButton::Primary)
                             {
@@ -439,9 +440,9 @@ impl GlyphApp {
                             if hovered { accent } else { text },
                         );
                         if gear_resp
-                            .on_hover_text(format!(
-                                "Ajustes ({})",
-                                self.shortcuts.binding(Action::OpenSettings).display()
+                            .on_hover_text(tr_with(
+                                Msg::SettingsHover,
+                                &[&self.shortcuts.binding(Action::OpenSettings).display()],
                             ))
                             .clicked_by(egui::PointerButton::Primary)
                         {
@@ -541,7 +542,7 @@ impl GlyphApp {
                     }
                     if let Some(i) = uncolor_idx {
                         self.tabs[i].color = None;
-                        self.set_status("Color de pestaña quitado".to_string());
+                        self.set_status(tr(Msg::TabColorRemoved).to_string());
                         tab_state_changed = true;
                     }
                     if let Some(i) = rename_idx {

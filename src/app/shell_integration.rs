@@ -18,12 +18,13 @@ pub(super) fn shell_integration_dir() -> std::path::PathBuf {
 pub(super) const PROMPT_STYLES: [&str; 5] = ["glyph", "minimal", "flecha", "pro", "bloque"];
 
 pub(super) fn prompt_style_label(style: &str) -> &'static str {
+    use crate::i18n::{tr, Msg};
     match style {
         "minimal" => "Minimal",
-        "flecha" => "Flecha",
+        "flecha" => tr(Msg::StyleArrow),
         "pro" => "Pro",
-        "bloque" => "Bloque",
-        _ => "Glyph (cajas)",
+        "bloque" => tr(Msg::StyleBlock),
+        _ => tr(Msg::StyleGlyphBoxes),
     }
 }
 

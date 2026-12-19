@@ -8,6 +8,7 @@
 //! menu bar (`Glyph Terminal > Ajustes…`, `⌘,`). Menu actions are queued here
 //! and drained by the egui app on the next frame.
 
+use crate::i18n::{tr, Msg};
 use eframe::egui;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
@@ -153,7 +154,7 @@ pub fn install_menu(ctx: &egui::Context) {
     unsafe { app_menu.setTitle(&NSString::from_str("Glyph Terminal")) };
     app_menu.addItem(&menu_item(
         mtm,
-        "Acerca de Glyph Terminal",
+        tr(Msg::MenuAbout),
         Some(sel!(orderFrontStandardAboutPanel:)),
         None,
         None,
@@ -161,7 +162,7 @@ pub fn install_menu(ctx: &egui::Context) {
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&menu_item(
         mtm,
-        "Ajustes…",
+        tr(Msg::MenuSettings),
         Some(sel!(glyphMenuCommand:)),
         Some((",", CMD)),
         Some(MenuCommand::OpenSettings),
@@ -169,29 +170,29 @@ pub fn install_menu(ctx: &egui::Context) {
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
 
     let services_menu = NSMenu::new(mtm);
-    unsafe { services_menu.setTitle(&NSString::from_str("Servicios")) };
-    let services_item = menu_item(mtm, "Servicios", None, None, None);
+    unsafe { services_menu.setTitle(&NSString::from_str(tr(Msg::MenuServices))) };
+    let services_item = menu_item(mtm, tr(Msg::MenuServices), None, None, None);
     services_item.setSubmenu(Some(&services_menu));
     app_menu.addItem(&services_item);
 
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&menu_item(
         mtm,
-        "Ocultar Glyph Terminal",
+        tr(Msg::MenuHideApp),
         Some(sel!(hide:)),
         Some(("h", CMD)),
         None,
     ));
     app_menu.addItem(&menu_item(
         mtm,
-        "Ocultar otros",
+        tr(Msg::MenuHideOthers),
         Some(sel!(hideOtherApplications:)),
         Some(("h", CMD | OPTION)),
         None,
     ));
     app_menu.addItem(&menu_item(
         mtm,
-        "Mostrar todo",
+        tr(Msg::MenuShowAll),
         Some(sel!(unhideAllApplications:)),
         None,
         None,
@@ -199,7 +200,7 @@ pub fn install_menu(ctx: &egui::Context) {
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&menu_item(
         mtm,
-        "Salir de Glyph Terminal",
+        tr(Msg::MenuQuit),
         Some(sel!(terminate:)),
         Some(("q", CMD)),
         None,
@@ -212,14 +213,14 @@ pub fn install_menu(ctx: &egui::Context) {
     unsafe { terminal_menu.setTitle(&NSString::from_str("Terminal")) };
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Nueva pestaña",
+        tr(Msg::ShortcutNewTab),
         Some(sel!(glyphMenuCommand:)),
         Some(("t", CMD)),
         Some(MenuCommand::NewTab),
     ));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Cerrar pestaña",
+        tr(Msg::ShortcutCloseTab),
         Some(sel!(glyphMenuCommand:)),
         Some(("w", CMD)),
         Some(MenuCommand::CloseTab),
@@ -227,14 +228,14 @@ pub fn install_menu(ctx: &egui::Context) {
     terminal_menu.addItem(&NSMenuItem::separatorItem(mtm));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Dividir en vertical",
+        tr(Msg::MenuSplitSide),
         Some(sel!(glyphMenuCommand:)),
         Some(("d", CMD)),
         Some(MenuCommand::SplitVertical),
     ));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Dividir en horizontal",
+        tr(Msg::MenuSplitTopBottom),
         Some(sel!(glyphMenuCommand:)),
         Some(("d", CMD | SHIFT)),
         Some(MenuCommand::SplitHorizontal),
@@ -242,21 +243,21 @@ pub fn install_menu(ctx: &egui::Context) {
     terminal_menu.addItem(&NSMenuItem::separatorItem(mtm));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Aumentar tamaño de fuente",
+        tr(Msg::ShortcutZoomIn),
         Some(sel!(glyphMenuCommand:)),
         Some(("+", CMD)),
         Some(MenuCommand::ZoomIn),
     ));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Reducir tamaño de fuente",
+        tr(Msg::ShortcutZoomOut),
         Some(sel!(glyphMenuCommand:)),
         Some(("-", CMD)),
         Some(MenuCommand::ZoomOut),
     ));
     terminal_menu.addItem(&menu_item(
         mtm,
-        "Restablecer tamaño de fuente",
+        tr(Msg::ShortcutZoomReset),
         Some(sel!(glyphMenuCommand:)),
         Some(("0", CMD)),
         Some(MenuCommand::ZoomReset),
@@ -267,10 +268,10 @@ pub fn install_menu(ctx: &egui::Context) {
 
     // --- Ventana ----------------------------------------------------------
     let window_menu = NSMenu::new(mtm);
-    unsafe { window_menu.setTitle(&NSString::from_str("Ventana")) };
+    unsafe { window_menu.setTitle(&NSString::from_str(tr(Msg::MenuWindow))) };
     window_menu.addItem(&menu_item(
         mtm,
-        "Minimizar",
+        tr(Msg::WindowMinimize),
         Some(sel!(performMiniaturize:)),
         Some(("m", CMD)),
         None,
@@ -285,7 +286,7 @@ pub fn install_menu(ctx: &egui::Context) {
     window_menu.addItem(&NSMenuItem::separatorItem(mtm));
     window_menu.addItem(&menu_item(
         mtm,
-        "Pantalla completa",
+        tr(Msg::MenuFullscreen),
         Some(sel!(glyphMenuCommand:)),
         Some(("f", CONTROL | CMD)),
         Some(MenuCommand::ToggleFullscreen),

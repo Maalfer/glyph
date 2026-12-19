@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use crate::shortcuts::Shortcuts;
 use crate::terminal::Theme;
 
@@ -5,6 +6,7 @@ use super::shell_integration::normalize_prompt_style;
 
 #[derive(Clone, Debug)]
 pub(super) struct AppConfig {
+    pub(super) language: String,
     pub(super) font_size: f32,
     pub(super) theme_name: String,
     pub(super) max_scrollback: usize,
@@ -24,6 +26,7 @@ pub(super) struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: Language::from_id("es").id().to_string(),
             font_size: 14.0,
             theme_name: "Dracula".to_string(),
             max_scrollback: 5000,
@@ -102,6 +105,7 @@ pub(super) fn load_config() -> AppConfig {
             continue;
         }
         match k.trim() {
+            "language" => cfg.language = Language::from_id(v.trim()).id().to_string(),
             "font_size" => if let Ok(v) = v.trim().parse::<f32>() { cfg.font_size = v.clamp(8.0, 32.0); },
             "theme_name" => {
                 let v = v.trim();
@@ -154,11 +158,12 @@ pub(super) fn resolve_theme(name: &str) -> Theme {
 pub(super) const CURSOR_STYLES: [&str; 3] = ["block", "bar", "underline"];
 
 pub(super) fn cursor_style_label(style: &str) -> &'static str {
-    match style {
-        "bar" => "Barra",
-        "underline" => "Subrayado",
-        _ => "Bloque",
-    }
+    use crate::i18n::{tr, Msg};
+    tr(match style {
+        "bar" => Msg::WordBar,
+        "underline" => Msg::WordUnderline,
+        _ => Msg::WordBlock,
+    })
 }
 
 pub(super) fn normalize_cursor_style(style: &str) -> String {
@@ -181,7 +186,8 @@ pub(super) fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        "language={}\nfont_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        cfg.language,
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
@@ -214,6 +220,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("config.conf");
         let cfg = AppConfig {
+            language: "es".to_string(),
             font_size: 18.0,
             theme_name: "Nord".to_string(),
             max_scrollback: 9000,
@@ -231,8 +238,8 @@ mod tests {
         };
         // write manually using same format
         let content = format!(
-            "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
-            cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style,
+            "language={}\nfont_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n",
+            cfg.language, cfg.font_size, cfg.theme_name, cfg.max_scrollback, cfg.startup_dir, cfg.shell_command, cfg.copy_on_select, cfg.cursor_style,
             cfg.window_width as i64, cfg.window_height as i64, cfg.window_maximized, cfg.window_fullscreen, cfg.glyph_prompt, cfg.prompt_style
         );
         std::fs::write(&path, content).unwrap();

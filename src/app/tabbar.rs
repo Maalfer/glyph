@@ -87,11 +87,11 @@ pub(super) fn window_control_button(
         }
     }
 
-    resp.on_hover_text(match kind {
-        WindowControl::Minimize => "Minimizar",
-        WindowControl::Maximize => "Maximizar / Restaurar",
-        WindowControl::Close => "Cerrar",
-    })
+    resp.on_hover_text(crate::i18n::tr(match kind {
+        WindowControl::Minimize => Msg::WindowMinimize,
+        WindowControl::Maximize => Msg::WindowMaximizeRestore,
+        WindowControl::Close => Msg::WindowClose,
+    }))
 }
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TabVisuals {

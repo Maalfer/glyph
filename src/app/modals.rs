@@ -1,5 +1,6 @@
 //! Modal dialogs: the tab editor (name + color) and the split menu.
 
+use crate::i18n::{tr, Msg};
 use super::settings::styled_text_edit;
 use super::style::{blend_color, parse_hex_color, to_color32};
 use super::tabbar::TAB_COLORS;
@@ -22,7 +23,7 @@ impl GlyphApp {
                 .rect_filled(rect, 5.0, Color32::from_white_alpha(18));
         }
         icons::paint(ui.painter(), Icon::Close, rect.shrink(5.0), color);
-        resp.on_hover_text("Cerrar (Esc)").clicked()
+        resp.on_hover_text(tr(Msg::CloseWithEsc)).clicked()
     }
 
     pub(super) fn render_tab_modals(&mut self, ctx: &egui::Context) {
@@ -51,7 +52,7 @@ impl GlyphApp {
                     ui.set_min_width(320.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Renombrar pestaña")
+                            RichText::new(tr(Msg::RenameModalTitle))
                                 .color(text)
                                 .strong()
                                 .size(14.0),
@@ -62,14 +63,14 @@ impl GlyphApp {
                     });
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Nombre visible para esta pestaña")
+                        RichText::new(tr(Msg::RenameModalNameHint))
                             .color(muted)
                             .size(12.0),
                     );
                     let edit = styled_text_edit(
                         ui,
                         &mut name_text,
-                        "Ej: frontend, logs, ssh",
+                        tr(Msg::RenameModalNameExample),
                         290.0,
                         blend_color(text, to_color32(self.theme.bg), 0.7),
                     );
@@ -102,13 +103,13 @@ impl GlyphApp {
                     ui.separator();
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Color de pestaña")
+                        RichText::new(tr(Msg::TabColorTitle))
                             .color(text)
                             .strong()
                             .size(13.0),
                     );
                     ui.label(
-                        RichText::new("Elige un color para esta pestaña")
+                        RichText::new(tr(Msg::TabColorHint))
                             .color(muted)
                             .size(12.0),
                     );
@@ -150,7 +151,7 @@ impl GlyphApp {
                             blend_color(text, to_color32(self.theme.bg), 0.7),
                         );
                         custom_has_focus = custom_edit.has_focus();
-                        if ui.button("Aplicar").clicked()
+                        if ui.button(tr(Msg::ApplyButton)).clicked()
                             || (enter_pressed && custom_edit.has_focus())
                         {
                             if let Some(c) = parse_hex_color(&custom) {
@@ -158,19 +159,19 @@ impl GlyphApp {
                                 pending_changed = true;
                                 self.tabs[self.active].color = Some(c);
                             } else {
-                                self.set_status("Color inválido, usa #RRGGBB".to_string());
+                                self.set_status(tr(Msg::InvalidColor).to_string());
                             }
                         }
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Quitar color").clicked() {
+                        if ui.button(tr(Msg::MenuRemoveColor)).clicked() {
                             pending_color = None;
                             pending_changed = true;
                             self.tabs[self.active].color = None;
                         }
                         if pending_color.is_none() {
-                            ui.label(RichText::new("Sin color").color(muted).size(12.0));
+                            ui.label(RichText::new(tr(Msg::NoColor)).color(muted).size(12.0));
                         }
                     });
                     ui.add_space(10.0);
@@ -179,18 +180,18 @@ impl GlyphApp {
                         // color field (where it means "apply this hex").
                         // The name field check alone missed saves after
                         // clicking a swatch, which moves focus off it.
-                        if ui.button("Guardar").clicked()
+                        if ui.button(tr(Msg::SaveButton)).clicked()
                             || (enter_pressed && !custom_has_focus)
                         {
                             action = Some(true);
                         }
-                        if ui.button("Usar ruta").clicked() {
+                        if ui.button(tr(Msg::UsePathButton)).clicked() {
                             action = Some(false);
                             self.tabs[self.active].custom_title = None;
                             self.refresh_tab_titles();
-                            self.set_status("Nombre restablecido a la ruta actual".to_string());
+                            self.set_status(tr(Msg::NameResetToPath).to_string());
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button(tr(Msg::CancelButton)).clicked() {
                             action = Some(false);
                         }
                     });
@@ -206,11 +207,11 @@ impl GlyphApp {
                     let t = name_text.trim().to_string();
                     if !t.is_empty() {
                         self.tabs[self.active].custom_title = Some(t);
-                        self.set_status("Pestaña renombrada".to_string());
+                        self.set_status(tr(Msg::TabRenamed).to_string());
                     } else {
                         self.tabs[self.active].custom_title = None;
                         self.refresh_tab_titles();
-                        self.set_status("Nombre restablecido a la ruta actual".to_string());
+                        self.set_status(tr(Msg::NameResetToPath).to_string());
                     }
                     self.tabs[self.active].color = pending_color;
                 }
@@ -259,7 +260,7 @@ impl GlyphApp {
                 ui.set_min_width(340.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Dividir panel")
+                        RichText::new(tr(Msg::SplitModalTitle))
                             .color(text)
                             .strong()
                             .size(14.0),
@@ -270,28 +271,28 @@ impl GlyphApp {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("El panel activo se dividirá en dos con su propia shell.")
+                    RichText::new(tr(Msg::SplitModalDesc))
                         .color(muted)
                         .size(12.0),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let big = egui::Button::new(
-                        RichText::new("▢  Lado a lado").color(text).size(13.0),
+                        RichText::new(tr(Msg::SplitSideBySideButton)).color(text).size(13.0),
                     );
                     if ui
                         .add(big)
-                        .on_hover_text("Divisor vertical: dos paneles en columnas")
+                        .on_hover_text(tr(Msg::SplitVerticalHint))
                         .clicked()
                     {
                         choice = Some(true);
                     }
                     let big2 = egui::Button::new(
-                        RichText::new("▤  Arriba y abajo").color(text).size(13.0),
+                        RichText::new(tr(Msg::SplitTopBottomButton)).color(text).size(13.0),
                     );
                     if ui
                         .add(big2)
-                        .on_hover_text("Divisor horizontal: dos paneles apilados")
+                        .on_hover_text(tr(Msg::SplitHorizontalHint))
                         .clicked()
                     {
                         choice = Some(false);
@@ -299,7 +300,7 @@ impl GlyphApp {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Arrastra el divisor para cambiar el tamaño cuando quieras.")
+                    RichText::new(tr(Msg::SplitDragHint))
                         .color(accent.gamma_multiply(0.9))
                         .size(11.5),
                 );
