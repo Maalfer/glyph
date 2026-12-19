@@ -3,12 +3,14 @@
 
 use crate::app::keys::scroll_lines;
 use crate::app::panes::{CellPos, PaneOut};
+use crate::app::mouse::encode_mouse_event;
 use crate::app::selection::{
-    ghost_overlaps_text, normalize_selection, pos_to_cell, read_clipboard_text, selected_text,
+    ghost_overlaps_text, input_line_text, line_content_range, normalize_selection, pos_to_cell,
+    prompt_content_start, read_clipboard_text, selected_text, word_range_at,
 };
 use crate::app::style::{to_color32, SUGGESTION};
+use crate::app::urls::{open_external_url, url_at_cell};
 use crate::app::GlyphApp;
-use crate::session;
 use crate::terminal::{Cell, MouseMode};
 use eframe::egui::{self, Color32, FontId, Stroke};
 
@@ -73,9 +75,9 @@ impl GlyphApp {
             if ui.input(|i| i.modifiers.command) {
                 if let Some(pos) = pane_resp.interact_pointer_pos() {
                     let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
-                    if let Some(url) = crate::session::url_at_cell(&pane.term, cell.row, cell.col)
+                    if let Some(url) = url_at_cell(&pane.term, cell.row, cell.col)
                     {
-                        crate::session::open_external_url(&url);
+                        open_external_url(&url);
                         out.status = Some(format!("Abriendo {url}"));
                     }
                 }
@@ -109,12 +111,12 @@ impl GlyphApp {
                 let button = if scroll_delta > 0.0 { 64u8 } else { 65u8 };
                 for _ in 0..lines {
                     if let Some(b) =
-                        session::encode_mouse_event(mode, enc, button, col, row, true, false, mods)
+                        encode_mouse_event(mode, enc, button, col, row, true, false, mods)
                     {
                         let _ = pane.pty.write(&b);
                     }
                     if let Some(b) =
-                        session::encode_mouse_event(mode, enc, button, col, row, false, false, mods)
+                        encode_mouse_event(mode, enc, button, col, row, false, false, mods)
                     {
                         let _ = pane.pty.write(&b);
                     }
@@ -162,7 +164,7 @@ impl GlyphApp {
                         let motion_active = matches!(mode, MouseMode::AnyEvent)
                             || (matches!(mode, MouseMode::ButtonEvent) && pdown);
                         if motion_active {
-                            if let Some(b) = session::encode_mouse_event(
+                            if let Some(b) = encode_mouse_event(
                                 mode, enc, 0, cell.col, cell.row, true, true, mods,
                             ) {
                                 let _ = pane.pty.write(&b);
@@ -174,14 +176,14 @@ impl GlyphApp {
                     let buttons = [(0u8, pp, pr), (1u8, mp, mr), (2u8, sp, sr)];
                     for (button, pressed, released) in buttons {
                         if pressed {
-                            if let Some(b) = session::encode_mouse_event(
+                            if let Some(b) = encode_mouse_event(
                                 mode, enc, button, cell.col, cell.row, true, false, mods,
                             ) {
                                 let _ = pane.pty.write(&b);
                             }
                         }
                         if released {
-                            if let Some(b) = session::encode_mouse_event(
+                            if let Some(b) = encode_mouse_event(
                                 mode, enc, button, cell.col, cell.row, false, false, mods,
                             ) {
                                 let _ = pane.pty.write(&b);
@@ -201,9 +203,9 @@ impl GlyphApp {
                     let lines = pane.term.visible_lines_ref();
                     if let Some((Some(line), _)) = lines.get(cell.row) {
                         let (start, end) = if pane_resp.triple_clicked() {
-                            crate::session::line_content_range(line)
+                            line_content_range(line)
                         } else {
-                            crate::session::word_range_at(line, cell.col)
+                            word_range_at(line, cell.col)
                         };
                         if start != end || (start < line.len() && line[start].c != ' ') {
                             pane.sel_start = Some(CellPos { row: cell.row, col: start });
@@ -321,7 +323,7 @@ impl GlyphApp {
         if pane.sync_line_from_screen && pane.term.alt_screen.is_none() {
             pane.sync_line_from_screen = false;
             let cursor_row = pane.term.cursor.row;
-            pane.line = crate::session::input_line_text(&pane.term, cursor_row);
+            pane.line = input_line_text(&pane.term, cursor_row);
             pane.update_suggestion();
         }
 
@@ -338,13 +340,13 @@ impl GlyphApp {
                 let row_line = &pane.term.screen[term_row];
                 match row_line.iter().rposition(|c| c.c != ' ') {
                     Some(end) => {
-                        crate::session::prompt_content_start(row_line, end).is_some()
+                        prompt_content_start(row_line, end).is_some()
                     }
                     None => true,
                 }
             };
             if prompt_detected {
-                pane.line = crate::session::input_line_text(&pane.term, term_row);
+                pane.line = input_line_text(&pane.term, term_row);
                 let cursor_at_end = {
                     let row_line = &pane.term.screen[term_row];
                     let after = pane.term.cursor.col.min(row_line.len());

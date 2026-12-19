@@ -5,6 +5,168 @@ use super::panes::CellPos;
 use crate::terminal::{Cell, Terminal};
 use eframe::egui::{self, Key, Modifiers};
 
+
+pub fn word_range_at(line: &[Cell], col: usize) -> (usize, usize) {
+    if line.is_empty() || col >= line.len() {
+        return (col, col);
+    }
+    let is_word = |c: char| {
+        c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '@' | '~' | '+')
+    };
+    let mut c = col;
+    if line[c].width == 0 && c > 0 {
+        c -= 1;
+    }
+    if !is_word(line[c].c) {
+        return (c, c);
+    }
+    let mut start = c;
+    while start > 0 && (line[start - 1].width == 0 || is_word(line[start - 1].c)) {
+        start -= 1;
+    }
+    let mut end = c;
+    while end + 1 < line.len() && (line[end + 1].width == 0 || is_word(line[end + 1].c)) {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Range (both ends inclusive) of a line's content for triple-click
+/// line selection: the whole trimmed line **excluding the prompt**.
+///
+/// Prompt detection, in order:
+/// 1. OSC 133 zones: cells printed inside a prompt zone (`Cell::prompt`,
+///    emitted by Glyph's own shell integration) are prompt; the content
+///    starts right after the last one. Exact, no guessing.
+/// 2. Prompt arrow markers (`❯`, `➜`, `›`, `»` — Glyph's own prompt
+///    styles and many custom prompts), plus an optional `$`/`%`/`#`
+///    right after the arrow.
+/// 3. PowerShell-style `PS ...> ` prompts and fish-style
+///    `user@host ~/path> ` prompts.
+/// 4. The first `$ `/`% `/`# ` prompt suffix in the line.
+/// 5. Fallback: first non-blank cell (plain output lines).
+///
+/// A line that is entirely prompt (e.g. the first line of a two-line
+/// prompt, with nothing typed yet) falls back to the trimmed line, so
+/// triple-clicking it still selects its visible content.
+pub fn line_content_range(line: &[Cell]) -> (usize, usize) {
+    if line.is_empty() {
+        return (0, 0);
+    }
+    let Some(end) = line.iter().rposition(|c| c.c != ' ') else {
+        return (0, 0);
+    };
+    match prompt_content_start(line, end) {
+        Some(s) if s <= end => (s, end),
+        _ => {
+            let first = line.iter().position(|c| c.c != ' ').unwrap_or(0);
+            (first, end)
+        }
+    }
+}
+
+/// First content column after the prompt on a line whose last
+/// non-blank cell is `end`, per the detection order documented on
+/// `line_content_range`. Returns `Some(s)` with `s > end` when the line
+/// is prompt-only (nothing typed yet), and `None` when no prompt was
+/// detected at all.
+pub fn prompt_content_start(line: &[Cell], end: usize) -> Option<usize> {
+    let skip_spaces = |mut i: usize| {
+        while i <= end && line[i].c == ' ' {
+            i += 1;
+        }
+        i
+    };
+
+    // 1. OSC 133 prompt zone.
+    if let Some(last_prompt) = line.iter().rposition(|c| c.prompt) {
+        return Some(last_prompt + 1);
+    }
+
+    // 2. Arrow prompt markers.
+    for (i, cell) in line.iter().enumerate().take(end + 1) {
+        let prev_ok = i == 0
+            || matches!(line[i - 1].c, ' ' | '─' | '╰' | '└' | '>' | ':');
+        if prev_ok && matches!(cell.c, '❯' | '➜' | '›' | '»') {
+            let mut s = skip_spaces(i + 1);
+            // Skip a trailing "$ " style marker right after the arrow.
+            if s < end
+                && matches!(line[s].c, '$' | '%' | '#')
+                && line[s + 1].c == ' '
+            {
+                s = skip_spaces(s + 2);
+            }
+            return Some(s);
+        }
+    }
+
+    // 3. PowerShell `PS C:\path> command`.
+    if line.len() >= 3 && line[0].c == 'P' && line[1].c == 'S' && line[2].c == ' ' {
+        for i in 2..=end {
+            if line[i].c == '>' && (i + 1 > end || line[i + 1].c == ' ') {
+                return Some(skip_spaces(i + 1));
+            }
+        }
+    }
+
+    // 3b. Fish-style `user@host ~/path> command`.
+    for i in 0..end {
+        if line[i].c == '>'
+            && line[i + 1].c == ' '
+            && line[..i].iter().any(|c| c.c == '@')
+        {
+            return Some(skip_spaces(i + 2));
+        }
+    }
+
+    // 4. First `$ `/`% `/`# ` prompt suffix. Requiring the trailing
+    //    space keeps `$HOME`-style variables from matching.
+    for i in 0..end {
+        if matches!(line[i].c, '$' | '%' | '#') && line[i + 1].c == ' ' {
+            return Some(skip_spaces(i + 2));
+        }
+    }
+
+    None
+}
+
+/// Text of the shell input line ending at `row` (the cursor row),
+/// prompt excluded. Wrapped logical lines are reassembled by walking
+/// back over visual rows whose last cell is non-blank (i.e. full rows
+/// the shell wrapped onto the next row). Used to resync Glyph's local
+/// line mirror after the shell navigates its own history with ↑/↓, so
+/// suggestions and the recorded history match what the shell displays.
+pub fn input_line_text(term: &Terminal, row: usize) -> String {
+    let row = row.min(term.rows.saturating_sub(1));
+    let mut start = row;
+    while start > 0 {
+        let prev = &term.screen[start - 1];
+        if prev.last().map(|c| c.c != ' ').unwrap_or(false) {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut out = String::new();
+    for r in start..=row {
+        let line = &term.screen[r];
+        let Some(e) = line.iter().rposition(|c| c.c != ' ') else {
+            continue;
+        };
+        // Prompt-only segment (nothing typed on it): contributes no
+        // input text. Otherwise the detected content start, or the
+        // first non-blank cell when no prompt was detected.
+        let s = match prompt_content_start(line, e) {
+            Some(s) if s <= e => s,
+            Some(_) => continue,
+            None => line.iter().position(|c| c.c != ' ').unwrap_or(e),
+        };
+        for cell in &line[s..=e] {
+            cell.push_text(&mut out);
+        }
+    }
+    out
+}
 /// True when the cells the ghost suggestion would cover already hold text.
 pub(super) fn ghost_overlaps_text(line: &[Cell], start_col: usize, chars: usize) -> bool {
     if chars == 0 {
@@ -43,7 +205,7 @@ pub(super) fn selection_deletion_payload(
     sel_end: usize,
     app_cursor: bool,
 ) -> Option<String> {
-    let (content_start, content_end) = crate::session::line_content_range(line);
+    let (content_start, content_end) = line_content_range(line);
     let sel_start = sel_start.max(content_start);
     let sel_end = sel_end.min(content_end);
     if sel_start > sel_end {
@@ -306,5 +468,73 @@ mod tests {
         assert!(!ghost_overlaps_text(line, 2, 20));
         // fila recortada/vacía nunca solapa
         assert!(!ghost_overlaps_text(&[], 0, 4));
+    }
+    #[test]
+    fn line_content_range_excludes_prompt() {
+        fn range_of(input: &[u8], cols: usize) -> (usize, usize, String) {
+            let mut t = Terminal::new(cols, 2);
+            t.advance_bytes(input);
+            let lines = t.visible_lines();
+            let line = &lines[0].0;
+            let (s, e) = line_content_range(line);
+            let text: String = line[s..=e].iter().map(|c| c.c).collect();
+            (s, e, text)
+        }
+
+        // OSC 133 marked prompt: exact boundary.
+        let (_, _, text) = range_of(
+            b"\x1b]133;A\x07mario@host ~/p $ \x1b]133;B\x07ls -la  ",
+            40,
+        );
+        assert_eq!(text, "ls -la");
+
+        // Glyph box-arrow prompt line (no OSC marks).
+        let (_, _, text) = range_of("\u{2570}\u{2500}\u{276F} git status  ".as_bytes(), 40);
+        assert_eq!(text, "git status");
+
+        // Plain "$ " prompt heuristic.
+        let (_, _, text) = range_of(b"mario@host:~/proj$ make test ", 40);
+        assert_eq!(text, "make test");
+
+        // PowerShell-style prompt.
+        let (_, _, text) = range_of(b"PS C:\\Users\\mario> dir ", 40);
+        assert_eq!(text, "dir");
+
+        // Fish-style prompt.
+        let (_, _, text) = range_of(b"mario@mac ~/proj> ls -la ", 40);
+        assert_eq!(text, "ls -la");
+
+        // Plain output line: trimmed whole line.
+        let (s, _, text) = range_of(b"   hello world   ", 40);
+        assert_eq!(s, 3);
+        assert_eq!(text, "hello world");
+
+        // Entirely a prompt (nothing typed yet): falls back to the
+        // trimmed prompt line instead of an empty selection.
+        let (_, _, text) = range_of(
+            "\u{256D}\u{2500}  mario@host  ~/proj".as_bytes(),
+            40,
+        );
+        assert_eq!(text, "\u{256D}\u{2500}  mario@host  ~/proj");
+
+        // input_line_text reassembles a wrapped input line (prompt on
+        // the first visual row only).
+        let mut t = Terminal::new(20, 5);
+        let mut input = String::from("\u{276F} ");
+        input.push_str(&"a".repeat(45));
+        t.advance_bytes(input.as_bytes());
+        assert_eq!(input_line_text(&t, t.cursor.row), "a".repeat(45));
+        // Fresh prompt line: empty.
+        let mut t2 = Terminal::new(20, 3);
+        t2.advance_bytes("\u{276F} ".as_bytes());
+        assert_eq!(input_line_text(&t2, t2.cursor.row), "");
+
+        // Blank line.
+        let (s, e, _) = range_of(b"    ", 40);
+        let mut t = Terminal::new(40, 2);
+        t.advance_bytes(b"    ");
+        let lines = t.visible_lines();
+        assert_eq!(line_content_range(&lines[0].0), (s, e));
+        assert_eq!(lines[0].0[s].c, ' ');
     }
 }
