@@ -642,7 +642,7 @@ impl GlyphApp {
                 "Alt+1 … Alt+9"
             };
             let copy_paste = if cfg!(target_os = "macos") {
-                "⌘C / ⌘V (también Ctrl+Shift+C / V)"
+                "⌘C / ⌘V"
             } else {
                 "Ctrl+Shift+C / V"
             };

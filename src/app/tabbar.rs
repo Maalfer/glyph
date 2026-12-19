@@ -88,9 +88,9 @@ pub(super) fn window_control_button(
     }
 
     resp.on_hover_text(crate::i18n::tr(match kind {
-        WindowControl::Minimize => Msg::WindowMinimize,
-        WindowControl::Maximize => Msg::WindowMaximizeRestore,
-        WindowControl::Close => Msg::WindowClose,
+        WindowControl::Minimize => crate::i18n::Msg::WindowMinimize,
+        WindowControl::Maximize => crate::i18n::Msg::WindowMaximizeRestore,
+        WindowControl::Close => crate::i18n::Msg::WindowClose,
     }))
 }
 #[derive(Debug, Clone, Copy)]
