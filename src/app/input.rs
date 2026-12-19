@@ -321,18 +321,8 @@ impl GlyphApp {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
-        let Some(pane) = tab.pane_mut(pane_id) else {
-            return;
-        };
-        pane.term.scroll_view_to_bottom();
-        if pane.term.bracketed_paste && text.contains('\n') {
-            let mut buf = Vec::new();
-            buf.extend_from_slice(b"\x1b[200~");
-            buf.extend_from_slice(text.as_bytes());
-            buf.extend_from_slice(b"\x1b[201~");
-            let _ = pane.pty.write(&buf);
-        } else {
-            let _ = pane.pty.write(text.as_bytes());
+        if let Some(pane) = tab.pane_mut(pane_id) {
+            let _ = pane.write_input(text);
         }
     }
 

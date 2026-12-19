@@ -256,6 +256,24 @@ impl Pane {
         }
     }
 
+    /// Send text to this pane's shell: returns the view to the live prompt
+    /// and wraps multi-line pastes in bracketed-paste markers when the
+    /// application requested them (?2004). One implementation for every
+    /// write path (keyboard, paste, file drops) so the semantics never
+    /// drift apart.
+    pub(super) fn write_input(&mut self, text: &str) -> anyhow::Result<()> {
+        self.term.scroll_view_to_bottom();
+        if self.term.bracketed_paste && text.contains('\n') {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"\x1b[200~");
+            buf.extend_from_slice(text.as_bytes());
+            buf.extend_from_slice(b"\x1b[201~");
+            self.pty.write(&buf)
+        } else {
+            self.pty.write(text.as_bytes())
+        }
+    }
+
     /// The text accepting the current ghost suggestion would insert:
     /// the whole suffix, or (with `word`) only its first word plus the
     /// following space — like fish's Ctrl+→. `None` when there is no

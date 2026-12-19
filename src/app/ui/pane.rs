@@ -711,18 +711,9 @@ impl GlyphApp {
             }
             if ctx_paste {
                 if let Some(text) = read_clipboard_text() {
-                    pane.term.scroll_view_to_bottom();
                     pane.sel_start = None;
                     pane.sel_end = None;
-                    let ok = if pane.term.bracketed_paste && text.contains('\n') {
-                        let mut buf = Vec::new();
-                        buf.extend_from_slice(b"\x1b[200~");
-                        buf.extend_from_slice(text.as_bytes());
-                        buf.extend_from_slice(b"\x1b[201~");
-                        pane.pty.write(&buf).is_ok()
-                    } else {
-                        pane.pty.write(text.as_bytes()).is_ok()
-                    };
+                    let ok = pane.write_input(&text).is_ok();
                     out.status = Some(if ok {
                         "Texto pegado".to_string()
                     } else {
