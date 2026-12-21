@@ -1,0 +1,33 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Glyph Terminal
+Label: Glyph Terminal
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Description: Glyph Terminal APT repository
+Date: Mon, 21 Dec 2026 08:56:37 +0000
+MD5Sum:
+ 48257035fce10fc6269f1667ee5c84c2 648 main/binary-amd64/Packages
+ c0c4dd6e768e25fb9df993941e9f4aba 453 main/binary-amd64/Packages.gz
+SHA256:
+ 7caaaf387ae30294e02174a4990a990e3def0edc717f0871d78e20c8f55bdc64 648 main/binary-amd64/Packages
+ 817fdd163e296759c7b1172434efe370e3395ad8b340159b5c117ae720d7a572 453 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEVGryvMS2g+IB/Vh0GGvhJS0HrOEFAmso6cUACgkQGGvhJS0H
+rOEOphAAmYdk6aRU0CsbSMwb3rqxEm0i52HglsRN6BjE5FPC5so5ArMiIfzUvpTF
+5sT8+F+8EybcAkyd5sTbjQ3wK/LaLhENCr1txtyP8uYz1Do1fLu+k3RnuKvHy16b
+xq8gE+kRXIYVkeiGRroMlV3rZRPxnNWPL+ycRkV4bc//Btv8wLXODCyuAfCzanR4
++VLViJJcKVFk472vuPrbZIKHX/ZM1m/AISAis3Ny45FtakND8kzzX6Ch1DKjFImO
+3rFT4C+Wgj1ADjfq/JlbIhyyqymKN+5+sbsnsT5bvYCCK0NSoP6hbr9/M1q/rNYI
+Hj3JmgwTk9nVjkXE476SZml/jXkDGXlkfGiXJCrVG426ukwaNfjmP9kdprokPnNv
+muZ5DCvtu7LTSlgtei+p7H1ybI88sIFDdhAw59h6DReFmg3X92g2jG1Gp7wE/R+W
+qnUJzDSCHqakSxvtzk9uK45OryLxvV2WglUcL2awsC2ezdyhnfk7ypUH7GDnWL6V
+IrPVHLAwEzMtkxzng3+TkG1U1whCxCa+zSPNhd5RXqWLmGP5gEC1Rfcqb+GHQefK
+8bAyx5SD2yFzVWl4fMuq1MMPnjIW6ghcOi5Jy2ycW1nJl/LmqqXcPUzWs8pwEfQy
+7il5M4DEl+uoqmlJ2l1Udk9Qt8U6t50LjM9FJvSNFRvX2eIqJv0=
+=/FAW
+-----END PGP SIGNATURE-----
