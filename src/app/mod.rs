@@ -35,6 +35,8 @@ pub fn initial_language() -> Language {
 pub(crate) use shell_integration::shell_integration;
 #[cfg(windows)]
 pub(crate) use shell_integration::ensure_powershell_cwd_integration;
+#[cfg(windows)]
+pub(crate) use shell_integration::powershell_cwd_command;
 
 use crate::i18n::{language, set_language, tr, tr_with, Language, Msg};
 use crate::pty::PtyHandle;

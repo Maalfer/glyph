@@ -212,10 +212,9 @@ impl PtyHandle {
                     cmd.arg("-ExecutionPolicy");
                     cmd.arg("Bypass");
                     cmd.arg("-Command");
-                    // Use PowerShell's escape mechanism to prevent command injection
-                    let script_path = script.display().to_string();
-                    let escaped = script_path.replace('\'', "`'");
-                    cmd.arg(format!(". & '{}'", escaped));
+                    cmd.arg(crate::app::powershell_cwd_command(
+                        &script.display().to_string(),
+                    ));
                 }
             }
         }
