@@ -554,3 +554,47 @@ jobs:
           git add Casks/glyph-terminal.rb Formula/glyph-terminal.rb
           git commit -m "brew: update formula and cask for v${VERSION}"
           git push origin HEAD:main
+
+  publish-winget:
+    name: Update winget manifest
+    needs: [prepare, build-windows, publish-release]
+    if: ${{ needs.build-windows.result == 'success' && needs.publish-release.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # wingetcreate update only works for packages that already exist in
+      # winget-pkgs; the initial submission is a one-time manual step done
+      # with `wingetcreate submit` against microsoft/winget-pkgs.
+      - name: Check if the package already exists in winget-pkgs
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh api repos/microsoft/winget-pkgs/contents/manifests/m/Maalfer.GlyphTerminal --silent >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Maalfer.GlyphTerminal is not in winget-pkgs yet. Submit the initial manifest once; afterwards this job updates it on every release."
+          fi
+
+      - name: Submit manifest using wingetcreate
+        if: ${{ steps.check.outputs.exists == 'true' }}
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          # wingetcreate reads the submission token from this variable
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
+            Write-Host "::warning::Repository secret WINGET_CREATE_TOKEN is not configured; skipping winget submission."
+            exit 0
+          }
+          $version = $env:VERSION
+          $installerUrl = "https://github.com/Maalfer/glyph/releases/download/v${version}/glyph-terminal-${version}-windows-x86_64-setup.exe"
+          curl.exe -JLO https://aka.ms/wingetcreate/latest
+          .\wingetcreate.exe update Maalfer.GlyphTerminal `
+            --version $version `
+            --urls $installerUrl `
+            --submit
