@@ -131,12 +131,15 @@ pub fn prompt_content_start(line: &[Cell], end: usize) -> Option<usize> {
 }
 
 /// Text of the shell input line ending at `row` (the cursor row),
-/// prompt excluded. Wrapped logical lines are reassembled by walking
-/// back over visual rows whose last cell is non-blank (i.e. full rows
-/// the shell wrapped onto the next row). Used to resync Glyph's local
-/// line mirror after the shell navigates its own history with ↑/↓, so
-/// suggestions and the recorded history match what the shell displays.
-pub fn input_line_text(term: &Terminal, row: usize) -> String {
+/// prompt excluded. `cursor_col` is the shell cursor column on that row:
+/// when it sits at the end of the line, spaces between the last printed
+/// character and the cursor were typed (and echoed), not padding, and
+/// are kept. Wrapped logical lines are reassembled by walking back over
+/// visual rows whose last cell is non-blank (i.e. full rows the shell
+/// wrapped onto the next row). Used to resync Glyph's local line mirror
+/// after the shell navigates its own history with ↑/↓, so suggestions
+/// and the recorded history match what the shell displays.
+pub fn input_line_text(term: &Terminal, row: usize, cursor_col: usize) -> String {
     let row = row.min(term.rows.saturating_sub(1));
     let mut start = row;
     while start > 0 {
@@ -150,9 +153,24 @@ pub fn input_line_text(term: &Terminal, row: usize) -> String {
     let mut out = String::new();
     for r in start..=row {
         let line = &term.screen[r];
-        let Some(e) = line.iter().rposition(|c| c.c != ' ') else {
+        let Some(mut e) = line.iter().rposition(|c| c.c != ' ') else {
             continue;
         };
+        // Extending to the cursor keeps typed trailing spaces in the
+        // mirror ("ssh " stays "ssh "): dropping them recomputed the
+        // suggestion from the short prefix, so the ghost re-added the
+        // separator as a leading space and accepting it wrote a double
+        // space into the real command line. Only when the cursor is at
+        // the end (all cells after it blank) — mid-line cursors must not
+        // swallow content, and the same blankness check already gates
+        // the suggestion in `resync_line_mirror`.
+        if r == row {
+            let after = cursor_col.min(line.len());
+            let cursor_at_end = !line[after..].iter().any(|c| c.c != ' ');
+            if cursor_at_end && after > e + 1 {
+                e = after - 1;
+            }
+        }
         // Prompt-only segment (nothing typed on it): contributes no
         // input text. Otherwise the detected content start, or the
         // first non-blank cell when no prompt was detected.
@@ -523,11 +541,11 @@ mod tests {
         let mut input = String::from("\u{276F} ");
         input.push_str(&"a".repeat(45));
         t.advance_bytes(input.as_bytes());
-        assert_eq!(input_line_text(&t, t.cursor.row), "a".repeat(45));
+        assert_eq!(input_line_text(&t, t.cursor.row, t.cursor.col), "a".repeat(45));
         // Fresh prompt line: empty.
         let mut t2 = Terminal::new(20, 3);
         t2.advance_bytes("\u{276F} ".as_bytes());
-        assert_eq!(input_line_text(&t2, t2.cursor.row), "");
+        assert_eq!(input_line_text(&t2, t2.cursor.row, t2.cursor.col), "");
 
         // Blank line.
         let (s, e, _) = range_of(b"    ", 40);
@@ -536,5 +554,41 @@ mod tests {
         let lines = t.visible_lines();
         assert_eq!(line_content_range(&lines[0].0), (s, e));
         assert_eq!(lines[0].0[s].c, ' ');
+    }
+
+    #[test]
+    fn input_line_text_keeps_typed_trailing_space() {
+        // "╰─❯ ssh " — the space before the cursor was typed (and echoed
+        // by the shell), not padding. The mirror must keep it: dropping
+        // it recomputed the suggestion from the short prefix "ssh", so
+        // the ghost re-added the separator as a leading space and
+        // accepting it wrote "ssh  host" (double space) into the shell.
+        let mut t = Terminal::new(40, 2);
+        t.advance_bytes("╰─❯ ssh ".as_bytes());
+        assert_eq!(input_line_text(&t, t.cursor.row, t.cursor.col), "ssh ");
+        // Backspace past the space (the shell moved the cursor back over
+        // it): it is no longer part of the input.
+        t.advance_bytes(b"\x1b[1;8H");
+        assert_eq!(input_line_text(&t, t.cursor.row, t.cursor.col), "ssh");
+    }
+
+    #[test]
+    fn input_line_text_extends_to_cursor_only_when_cursor_at_end() {
+        // Cursor mid-line (cells after it hold text): no extension, the
+        // whole detected content is returned as before.
+        let mut t = Terminal::new(40, 2);
+        t.advance_bytes("╰─❯ ssh pinguino".as_bytes());
+        t.advance_bytes(b"\x1b[1;8H"); // cursor on the space after "ssh"
+        assert_eq!(
+            input_line_text(&t, t.cursor.row, t.cursor.col),
+            "ssh pinguino"
+        );
+        // Cursor at the end of a command without trailing spaces: the
+        // extension is a no-op.
+        t.advance_bytes(b"\x1b[1;17H");
+        assert_eq!(
+            input_line_text(&t, t.cursor.row, t.cursor.col),
+            "ssh pinguino"
+        );
     }
 }

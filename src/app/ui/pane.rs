@@ -701,7 +701,7 @@ fn resync_line_mirror(pane: &mut Pane) {
     if pane.sync_line_from_screen && pane.term.alt_screen.is_none() {
         pane.sync_line_from_screen = false;
         let cursor_row = pane.term.cursor.row;
-        pane.line = input_line_text(&pane.term, cursor_row);
+        pane.line = input_line_text(&pane.term, cursor_row, pane.term.cursor.col);
         pane.update_suggestion();
     }
 
@@ -724,7 +724,7 @@ fn resync_line_mirror(pane: &mut Pane) {
             }
         };
         if prompt_detected {
-            pane.line = input_line_text(&pane.term, term_row);
+            pane.line = input_line_text(&pane.term, term_row, pane.term.cursor.col);
             let cursor_at_end = {
                 let row_line = &pane.term.screen[term_row];
                 let after = pane.term.cursor.col.min(row_line.len());
