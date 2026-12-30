@@ -1,0 +1,14 @@
+Origin: Glyph Terminal
+Label: Glyph Terminal
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Description: Glyph Terminal APT repository
+Date: Wed, 30 Dec 2026 23:35:16 +0000
+MD5Sum:
+ e4b607558590d10757be89a86153c42a 648 main/binary-amd64/Packages
+ 1a70cc0639aaab5e803f4164b7b24392 451 main/binary-amd64/Packages.gz
+SHA256:
+ f48e551ab3acc915f61e6c9be07ac5775fa45876bb67642f6d46e30bbf1e5d8d 648 main/binary-amd64/Packages
+ 259474914e4c81f07c86a6195e4f844ed866052a113d82c715c3d0f3b56ea4db 451 main/binary-amd64/Packages.gz

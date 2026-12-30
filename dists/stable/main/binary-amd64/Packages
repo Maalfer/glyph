@@ -1,0 +1,16 @@
+Package: glyph-terminal
+Version: 0.1.20261230220558
+Architecture: amd64
+Maintainer: Maalfer <maalfer@users.noreply.github.com>
+Filename: pool/main/glyph-terminal_0.1.20261230220558_amd64.deb
+Size: 4673192
+MD5sum: b7ce234ccb7e30ee70cd63706a06a492
+SHA1: a1c533e700be98c3fd0703c8fce5a6667f049361
+SHA256: e06b70f7ff57f1331945d5e74e60ea16b3b4154e885946b44ea904b4642b6944
+Section: utils
+Priority: optional
+Homepage: https://github.com/Maalfer/glyph
+Description: Glyph Terminal - modern terminal emulator written in Rust
+ A modern Warp-style terminal emulator built with Rust and eframe.
+ Includes PTY-backed terminal emulation, themes, and settings UI.
+
